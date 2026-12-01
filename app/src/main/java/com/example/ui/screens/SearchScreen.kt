@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,9 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SearchOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,8 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -73,42 +68,44 @@ import com.example.ui.theme.resolveEditorialFontFamily
 fun SearchScreen(
     query: String,
     results: List<SearchResult>,
-    booksWithStats: List<BookWithStats> = emptyList(),
+    booksWithStats: List<BookWithStats>,
     onQueryChange: (String) -> Unit,
     onResultClick: (SearchResult) -> Unit,
-    onOpenBookDetails: (String) -> Unit = {},
+    onOpenBookDetails: (String) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
     val ext = LocalFolioColors.current
+    val focusManager = LocalFocusManager.current
+    val booksById = remember(booksWithStats) { booksWithStats.associateBy { it.book.id } }
 
-    // Private in-session recent search history seeded subtly from the user's own library keywords
-    val recentSearches = remember(booksWithStats.isNotEmpty()) {
-        mutableStateListOf<String>().apply {
-            booksWithStats.take(4).forEach { bws ->
+    // Local in-memory recent searches seeded from the user's own private books so discovery stays personal
+    val initialRecent = remember(booksWithStats) {
+        buildList {
+            booksWithStats.take(3).forEach { bws ->
                 val shortTitle = bws.book.title.trim()
-                if (shortTitle.isNotEmpty() && !contains(shortTitle)) {
-                    add(shortTitle)
-                }
+                if (shortTitle.isNotEmpty() && shortTitle !in this) add(shortTitle)
+            }
+            booksWithStats.map { it.book.genre.label }.distinct().take(2).forEach { genreLabel ->
+                if (genreLabel !in this) add(genreLabel)
             }
         }
     }
+    val recentSearches = remember {
+        mutableStateListOf<String>().apply { addAll(initialRecent) }
+    }
 
-    val recordSearch: (String) -> Unit = { term ->
-        val trimmed = term.trim()
-        if (trimmed.length >= 2) {
-            recentSearches.removeAll { it.equals(trimmed, ignoreCase = true) }
-            recentSearches.add(0, trimmed)
+    fun recordRecent(term: String) {
+        val cleaned = term.trim()
+        if (cleaned.length >= 2) {
+            recentSearches.removeAll { it.equals(cleaned, ignoreCase = true) }
+            recentSearches.add(0, cleaned)
             if (recentSearches.size > 6) {
                 recentSearches.removeAt(recentSearches.lastIndex)
             }
         }
     }
 
-    val booksById = remember(booksWithStats) {
-        booksWithStats.associateBy { it.book.id }
-    }
-
-    val libraryGenres = remember(booksWithStats) {
+    val distinctGenres = remember(booksWithStats) {
         booksWithStats.map { it.book.genre }.distinct()
     }
 
@@ -119,20 +116,15 @@ fun SearchScreen(
                     Text(
                         text = "Search Library",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -149,11 +141,11 @@ fun SearchScreen(
                     .widthIn(max = 720.dp)
                     .padding(horizontal = 20.dp),
             ) {
-                // Rounded elevated pill search bar
+                // Large Rounded Search Input
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 4.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     OutlinedTextField(
@@ -188,13 +180,16 @@ fun SearchScreen(
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onSearch = { recordSearch(query) },
+                            onSearch = {
+                                recordRecent(query)
+                                focusManager.clearFocus()
+                            }
                         ),
                         shape = RoundedCornerShape(18.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                             unfocusedBorderColor = Color.Transparent,
                         ),
                         modifier = Modifier
@@ -203,15 +198,14 @@ fun SearchScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 if (query.isBlank()) {
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
                         contentPadding = PaddingValues(bottom = 32.dp),
-                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        // Dismissible Recent Searches section
+                        // Dismissible Recent Searches Section
                         if (recentSearches.isNotEmpty()) {
                             item {
                                 Column {
@@ -223,109 +217,60 @@ fun SearchScreen(
                                         Text(
                                             text = "Recent",
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onBackground,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
-                                        TextButton(
-                                            onClick = { recentSearches.clear() },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        ) {
+                                        TextButton(onClick = { recentSearches.clear() }) {
                                             Text(
                                                 text = "Clear All",
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = ext.secondaryText,
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        recentSearches.forEach { term ->
-                                            RecentSearchChip(
-                                                label = term,
-                                                onSelect = { onQueryChange(term) },
-                                                onDismiss = { recentSearches.remove(term) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Private Library Discovery: 2-column thumbnail grid of the user's own books
-                        if (booksWithStats.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Your Books",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                            }
-
-                            val bookPairs = booksWithStats.chunked(2)
-                            items(bookPairs) { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    pair.forEach { bws ->
-                                        CompactBookDiscoveryCard(
-                                            bookWithStats = bws,
-                                            onClick = { onOpenBookDetails(bws.book.id) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    if (pair.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-
-                        // Genre quick-filter pills from the user's own bookshelf
-                        if (libraryGenres.isNotEmpty()) {
-                            item {
-                                Column {
-                                    Text(
-                                        text = "Browse by Genre",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    val genreTints = listOf(
-                                        ext.primarySoft to MaterialTheme.colorScheme.primary,
-                                        ext.peachSoft to ext.coral,
-                                        ext.mintSoft to ext.mintAccent,
-                                        ext.skySoft to ext.skyAccent,
-                                        ext.amberSoft to ext.amber,
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        libraryGenres.forEachIndexed { idx, genre ->
-                                            val (bg, fg) = genreTints[idx % genreTints.size]
+                                        recentSearches.toList().forEach { term ->
                                             Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = bg,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .clickable {
-                                                        recordSearch(genre.label)
-                                                        onQueryChange(genre.label)
-                                                    },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shadowElevation = 1.dp,
                                             ) {
-                                                Text(
-                                                    text = genre.label,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fg,
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            onQueryChange(term)
+                                                            recordRecent(term)
+                                                        }
+                                                        .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                                ) {
+                                                    Text(
+                                                        text = term,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.widthIn(max = 170.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { recentSearches.remove(term) },
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = "Remove $term",
+                                                            tint = ext.secondaryText,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -333,104 +278,134 @@ fun SearchScreen(
                             }
                         }
 
-                        // Gentle tip when library is completely empty
-                        if (booksWithStats.isEmpty()) {
+                        // Private Library Book Discovery (2-column compact cover-thumbnail rows)
+                        if (booksWithStats.isNotEmpty()) {
                             item {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(28.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(56.dp)
-                                                .clip(CircleShape)
-                                                .background(ext.primarySoft),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Search,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(28.dp),
-                                            )
+                                Column {
+                                    Text(
+                                        text = "Your Books",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    val pairs = remember(booksWithStats) { booksWithStats.take(8).chunked(2) }
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        pairs.forEach { rowItems ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                rowItems.forEach { bws ->
+                                                    CompactSearchBookTile(
+                                                        bookWithStats = bws,
+                                                        onClick = { onOpenBookDetails(bws.book.id) },
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                                if (rowItems.size == 1) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
+                                            }
                                         }
-                                        Spacer(modifier = Modifier.height(14.dp))
-                                        Text(
-                                            text = "Search your private library",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
+                                    }
+                                }
+                            }
+                        }
+
+                        // Browse by Genre in Your Private Library
+                        if (distinctGenres.isNotEmpty()) {
+                            item {
+                                Column {
+                                    Text(
+                                        text = "Browse by Genre",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val pastelCycle = listOf(
+                                            ext.primarySoft to MaterialTheme.colorScheme.primary,
+                                            ext.peachSoft to ext.coral,
+                                            ext.mintSoft to ext.mintAccent,
+                                            ext.skySoft to ext.skyAccent,
+                                            ext.amberSoft to ext.amber,
                                         )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "Find titles, chapters, story passages, Bengali phrases, or bookmark notes the moment you start writing.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ext.secondaryText,
-                                            textAlign = TextAlign.Center,
-                                        )
+                                        distinctGenres.forEachIndexed { idx, genre ->
+                                            val (bg, fg) = pastelCycle[idx % pastelCycle.size]
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = bg,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        onQueryChange(genre.label)
+                                                        recordRecent(genre.label)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = genre.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = fg,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 } else if (results.isEmpty()) {
-                    // Warm empty search state
+                    // Warm Editorial Empty Search State
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surface,
                         shadowElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 20.dp),
+                            .padding(top = 24.dp),
                     ) {
                         Column(
-                            modifier = Modifier.padding(28.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 28.dp, vertical = 34.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(60.dp)
-                                    .clip(CircleShape)
-                                    .background(ext.peachSoft),
+                                    .size(58.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(ext.primarySoft),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.SearchOff,
+                                    imageVector = Icons.Rounded.Search,
                                     contentDescription = null,
-                                    tint = ext.coral,
-                                    modifier = Modifier.size(30.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = "No stories found.",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Try another title or keyword.",
+                                text = "Try another title, character name, or keyword.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.secondaryText,
                                 textAlign = TextAlign.Center,
                             )
-                            Spacer(modifier = Modifier.height(18.dp))
-                            Button(
-                                onClick = { onQueryChange("") },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            ) {
-                                Text("Clear Search")
+                            Spacer(modifier = Modifier.height(14.dp))
+                            TextButton(onClick = { onQueryChange("") }) {
+                                Text("Clear Search", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -443,7 +418,6 @@ fun SearchScreen(
                         Text(
                             text = "${results.size} ${if (results.size == 1) "match" else "matches"} found",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
                             color = ext.secondaryText,
                         )
                     }
@@ -458,7 +432,7 @@ fun SearchScreen(
                                 result = item,
                                 matchedBook = matchedBook,
                                 onClick = {
-                                    recordSearch(query)
+                                    recordRecent(query)
                                     onResultClick(item)
                                 },
                             )
@@ -471,66 +445,13 @@ fun SearchScreen(
 }
 
 @Composable
-private fun RecentSearchChip(
-    label: String,
-    onSelect: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val ext = LocalFolioColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.border),
-        shadowElevation = 1.dp,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .defaultMinSize(minHeight = 40.dp)
-                .clickable { onSelect() }
-                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontFamily = resolveEditorialFontFamily(
-                    if (label.containsBengaliScript()) "NOTO_SANS_BENGALI" else "PLUS_JAKARTA_SANS",
-                    label.containsBengaliScript(),
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable { onDismiss() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Remove $label",
-                    tint = ext.secondaryText,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactBookDiscoveryCard(
+private fun CompactSearchBookTile(
     bookWithStats: BookWithStats,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ext = LocalFolioColors.current
     val book = bookWithStats.book
-    val titleIsBengali = book.title.containsBengaliScript()
-
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -540,9 +461,7 @@ private fun CompactBookDiscoveryCard(
             .clickable { onClick() },
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
+            modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BookCoverView(
@@ -560,12 +479,11 @@ private fun CompactBookDiscoveryCard(
                 Text(
                     text = book.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
                     fontFamily = resolveEditorialFontFamily(
-                        if (titleIsBengali) "NOTO_SERIF_BENGALI" else "LORA_SERIF",
-                        titleIsBengali,
+                        if (book.title.containsBengaliScript()) "NOTO_SERIF_BENGALI" else "LORA_SERIF",
+                        book.title.containsBengaliScript(),
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -643,12 +561,11 @@ private fun SearchResultCard(
                     coverColorHex = matchedBook.book.coverColorHex,
                     coverImageUri = matchedBook.book.coverImageUri,
                     compact = true,
-                    cornerRadius = 7.dp,
+                    cornerRadius = 8.dp,
                     modifier = Modifier.width(44.dp),
                 )
                 Spacer(modifier = Modifier.width(12.dp))
             }
-
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -669,7 +586,7 @@ private fun SearchResultCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = badgeBg,
                     ) {
                         Text(
@@ -687,7 +604,7 @@ private fun SearchResultCard(
                         text = result.chapterTitle,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = ext.coral,
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
