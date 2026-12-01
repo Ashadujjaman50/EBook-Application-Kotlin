@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "A serene personal e-book library, rich-text writing studio, and distraction-free reader for novels, stories, poems, and private journals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

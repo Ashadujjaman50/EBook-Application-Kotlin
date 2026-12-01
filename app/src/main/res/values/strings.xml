@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Folio</string>
+    <string name="home_greeting">Welcome to your little world of stories.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_library">My Library</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_settings">Settings</string>
+    <string name="empty_bookshelf_message">Your bookshelf is waiting for its first story.</string>
+    <string name="empty_bookshelf_cta">Create Your First Book</string>
+    <string name="privacy_statement">Your stories are personal and private. This application is designed for your own writing and reading.</string>
+    <string name="continue_reading">Continue Reading</string>
+    <string name="recently_updated">Recently Updated</string>
+    <string name="my_writing">My Writing</string>
+    <string name="quick_actions">Quick Actions</string>
+    <string name="create_new_book">Create New Book</string>
+    <string name="write_short_story">Write a Short Story</string>
+    <string name="continue_writing">Continue Writing</string>
+    <string name="create_journal_entry">Create a Journal Entry</string>
+    <string name="save_status_saved">Saved</string>
+    <string name="save_status_saving">Saving…</string>
+    <string name="save_status_unsaved">Unsaved changes</string>
+</resources>

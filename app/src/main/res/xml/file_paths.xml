@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="folio_media" path="folio_media/" />
+    <cache-path name="folio_camera" path="camera/" />
+    <cache-path name="folio_exports" path="exports/" />
+</paths>
