@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 /**
@@ -163,6 +165,16 @@ class LocalMediaManager(private val context: Context) {
                             optionsFor(bounds.outWidth, bounds.outHeight),
                         )
                     }
+                    uriOrRef.startsWith("http://") || uriOrRef.startsWith("https://") -> {
+                        val bytes = downloadUrlBytes(uriOrRef) ?: return@withContext null
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        BitmapFactory.decodeByteArray(
+                            bytes,
+                            0,
+                            bytes.size,
+                            optionsFor(bounds.outWidth, bounds.outHeight),
+                        )
+                    }
                     else -> {
                         val parsed = Uri.parse(uriOrRef)
                         context.contentResolver.openInputStream(parsed)?.use {
@@ -181,6 +193,62 @@ class LocalMediaManager(private val context: Context) {
                 null
             }
         }
+
+    fun resolveOwnedLocalFile(uriString: String?): File? {
+        if (uriString.isNullOrBlank() || !uriString.startsWith("file://")) return null
+        val parsed = Uri.parse(uriString).path?.let(::File)
+        if (parsed != null && parsed.exists() && parsed.length() > 0L) return parsed
+        val rawPath = uriString.removePrefix("file://").let { Uri.decode(it) }
+        val fallback = File(rawPath)
+        return fallback.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    /**
+     * Downloads a remote cloud image into app-private storage (`folio_media`) so cross-device
+     * pulled books render and export to PDF offline cleanly.
+     */
+    suspend fun cacheRemoteImageIfNeeded(
+        remoteUrl: String,
+        assetId: String,
+        mimeType: String? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        if (!remoteUrl.startsWith("http://") && !remoteUrl.startsWith("https://")) return@withContext null
+        val safeId = assetId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+        val ext = when {
+            mimeType?.contains("png", ignoreCase = true) == true -> "png"
+            mimeType?.contains("webp", ignoreCase = true) == true -> "webp"
+            else -> "jpg"
+        }
+        val destFile = File(mediaDir, "cloud_$safeId.$ext")
+        if (destFile.exists() && destFile.length() > 0L) {
+            return@withContext Uri.fromFile(destFile).toString()
+        }
+        val bytes = downloadUrlBytes(remoteUrl) ?: return@withContext null
+        try {
+            FileOutputStream(destFile).use { it.write(bytes) }
+            Uri.fromFile(destFile).toString()
+        } catch (_: Exception) {
+            destFile.delete()
+            null
+        }
+    }
+
+    private fun downloadUrlBytes(urlString: String): ByteArray? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                instanceFollowRedirects = true
+            }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     fun deleteLocalUriIfOwned(uriString: String) {
         if (uriString.startsWith("file://")) {

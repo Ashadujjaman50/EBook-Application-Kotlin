@@ -125,6 +125,7 @@ class FolioRepositoryAndExportTest {
             writingEntryDao = db.writingEntryDao(),
             imageAssetDao = db.imageAssetDao(),
             mediaManager = mediaManager,
+            bookmarkDao = db.bookmarkDao(),
         )
         chapterRepo = LocalChapterRepository(
             database = db,
@@ -133,6 +134,7 @@ class FolioRepositoryAndExportTest {
             writingEntryDao = db.writingEntryDao(),
             imageAssetDao = db.imageAssetDao(),
             mediaManager = mediaManager,
+            bookmarkDao = db.bookmarkDao(),
         )
         entryRepo = LocalWritingEntryRepository(
             database = db,
@@ -492,5 +494,160 @@ class FolioRepositoryAndExportTest {
             3,
             ShadowTestPdfDocument.totalBitmapsDrawn,
         )
+    }
+
+    @Test
+    fun `PBKDF2 PIN hash verifies new and legacy SHA256 formats and locked backup respects includeLocked`() = runTest {
+        val pbkdf2Hash = PinHashUtils.hashPin("4321")
+        assertTrue(pbkdf2Hash.startsWith("pbkdf2_"))
+        assertTrue(PinHashUtils.verifyPin("4321", pbkdf2Hash))
+        assertFalse(PinHashUtils.verifyPin("0000", pbkdf2Hash))
+
+        // Legacy 2-part salted SHA-256 format verification
+        val salt = "0123456789abcdef0123456789abcdef"
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(ByteArray(16) { i -> salt.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
+        val legacyDigest = md.digest("1234".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val legacyStored = "$salt:$legacyDigest"
+        assertTrue(PinHashUtils.verifyPin("1234", legacyStored))
+
+        bookRepo.upsertBook(Book(id = "b_public", title = "Public Book"))
+        bookRepo.upsertBook(Book(id = "b_secret", title = "Private Secret", isLocked = true))
+        chapterRepo.upsertChapter(
+            Chapter(
+                id = "c_sec_1",
+                bookId = "b_secret",
+                title = "Hidden Chapter",
+                chapterNumber = 1,
+                blocks = listOf(RichBlock(text = "Confidential story")),
+            )
+        )
+        bookmarkRepo.upsertBookmark(
+            Bookmark(
+                id = "bm_sec_1",
+                bookId = "b_secret",
+                chapterId = "c_sec_1",
+                bookTitle = "Private Secret",
+                chapterTitle = "Hidden Chapter",
+            )
+        )
+
+        val excludedJson = exportService.exportLibraryBackupJson(includeLocked = false)
+        assertTrue(excludedJson.contains("Public Book"))
+        assertFalse(excludedJson.contains("Private Secret"))
+        assertFalse(excludedJson.contains("Hidden Chapter"))
+
+        val includedJson = exportService.exportLibraryBackupJson(includeLocked = true)
+        assertTrue(includedJson.contains("Private Secret"))
+
+        // Deleting chapter cascades cleanly to delete its bookmarks
+        chapterRepo.deleteChapter("c_sec_1")
+        assertTrue(db.bookmarkDao().getAllBookmarksOnce().none { it.id == "bm_sec_1" })
+    }
+
+    @Test
+    fun `soft delete tracks PENDING_DELETE tombstones, markSynced updates state, and migrateLocalUserToUid reassigns ownership`() = runTest {
+        bookRepo.upsertBook(Book(id = "b_sync_1", title = "Offline Novel"))
+        chapterRepo.upsertChapter(
+            Chapter(
+                id = "c_sync_1",
+                bookId = "b_sync_1",
+                title = "Chapter 1",
+                chapterNumber = 1,
+                blocks = listOf(RichBlock(text = "First draft")),
+            )
+        )
+        entryRepo.upsertEntry(WritingEntry(id = "e_sync_1", title = "Loose Note"))
+
+        assertTrue(db.bookDao().getPendingSync().any { it.id == "b_sync_1" })
+        assertTrue(db.chapterDao().getPendingSync().any { it.id == "c_sync_1" })
+
+        val syncTime = System.currentTimeMillis()
+        val bookBeforeSync = db.bookDao().getBookById("b_sync_1")!!
+        val chapterBeforeSync = db.chapterDao().getChapterById("c_sync_1")!!
+        assertEquals(2L, bookBeforeSync.version)
+        db.bookDao().markSynced("b_sync_1", syncTime, bookBeforeSync.version)
+        db.chapterDao().markSynced("c_sync_1", syncTime, chapterBeforeSync.version)
+        assertTrue(db.bookDao().getPendingSync().none { it.id == "b_sync_1" })
+        assertTrue(db.chapterDao().getPendingSync().none { it.id == "c_sync_1" })
+
+        // Guest migration reassigns userId and re-queues for cloud sync
+        db.bookDao().migrateLocalUserToUid("firebase_uid_99")
+        db.writingEntryDao().migrateLocalUserToUid("firebase_uid_99")
+        assertEquals("firebase_uid_99", bookRepo.getBookById("b_sync_1")?.userId)
+        assertEquals("firebase_uid_99", entryRepo.getEntryById("e_sync_1")?.userId)
+        assertTrue(db.bookDao().getPendingSync().any { it.id == "b_sync_1" })
+
+        // Soft delete hides from active queries while keeping PENDING_DELETE tombstone
+        chapterRepo.deleteChapter("c_sync_1")
+        assertTrue(chapterRepo.getChaptersForBook("b_sync_1").isEmpty())
+        val tombstone = db.chapterDao().getPendingSync().firstOrNull { it.id == "c_sync_1" }
+        assertNotNull(tombstone)
+        assertTrue(tombstone!!.isDeleted)
+        assertEquals("PENDING_DELETE", tombstone.syncStatus)
+        assertNotNull(tombstone.deletedAt)
+    }
+
+    @Test
+    fun `Room MIGRATION_1_2 through MIGRATION_3_4 preserves books, chapters, and bookmarks`() = runTest {
+        val dbFile = context.getDatabasePath("migration_test_v1_v4.db")
+        dbFile.delete()
+        val sqliteDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            sqliteDb.execSQL(
+                "CREATE TABLE `books` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `title` TEXT NOT NULL, `subtitle` TEXT NOT NULL, `description` TEXT NOT NULL, `genre` TEXT NOT NULL, `bookType` TEXT NOT NULL, `coverTemplate` TEXT NOT NULL, `coverColorHex` TEXT NOT NULL, `coverImageUri` TEXT, `authorName` TEXT NOT NULL, `status` TEXT NOT NULL, `lastReadChapterId` TEXT, `lastReadProgress` REAL NOT NULL, `lastEditedChapterId` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+            )
+            sqliteDb.execSQL(
+                "CREATE TABLE `chapters` (`id` TEXT NOT NULL, `bookId` TEXT NOT NULL, `title` TEXT NOT NULL, `chapterNumber` INTEGER NOT NULL, `contentJson` TEXT NOT NULL, `wordCount` INTEGER NOT NULL, `characterCount` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+            )
+            sqliteDb.execSQL("CREATE INDEX `index_chapters_bookId` ON `chapters` (`bookId`)")
+            sqliteDb.execSQL(
+                "CREATE TABLE `writing_entries` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `title` TEXT NOT NULL, `contentJson` TEXT NOT NULL, `entryType` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL, `wordCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+            )
+            sqliteDb.execSQL(
+                "CREATE TABLE `image_assets` (`id` TEXT NOT NULL PRIMARY KEY, `userId` TEXT NOT NULL, `bookId` TEXT, `chapterId` TEXT, `localUri` TEXT NOT NULL, `fileName` TEXT NOT NULL, `mimeType` TEXT NOT NULL, `fileSizeBytes` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+            )
+            sqliteDb.execSQL(
+                "CREATE TABLE `bookmarks` (`id` TEXT NOT NULL, `userId` TEXT NOT NULL, `bookId` TEXT NOT NULL, `chapterId` TEXT NOT NULL, `bookTitle` TEXT NOT NULL, `chapterTitle` TEXT NOT NULL, `positionPercent` REAL NOT NULL, `excerpt` TEXT NOT NULL, `note` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+            )
+            sqliteDb.execSQL("CREATE INDEX `index_bookmarks_bookId` ON `bookmarks` (`bookId`)")
+            sqliteDb.execSQL("CREATE INDEX `index_bookmarks_chapterId` ON `bookmarks` (`chapterId`)")
+            sqliteDb.execSQL("PRAGMA user_version = 1")
+            sqliteDb.execSQL(
+                "INSERT INTO `books` VALUES ('b_mig', 'local_user', 'Migrated Novel', '', '', 'ROMANCE', 'NOVEL', 'CLASSIC_SPINE', '#596B58', NULL, 'Me', 'DRAFT', NULL, 0.0, NULL, 1000, 2000)"
+            )
+            sqliteDb.execSQL(
+                "INSERT INTO `chapters` VALUES ('c_mig', 'b_mig', 'Ch 1', 1, '[]', 0, 0, 0, 1000, 2000)"
+            )
+            sqliteDb.execSQL(
+                "INSERT INTO `bookmarks` VALUES ('bm_mig', 'local_user', 'b_mig', 'c_mig', 'Migrated Novel', 'Ch 1', 0.5, 'excerpt', 'note', 1500)"
+            )
+        } finally {
+            sqliteDb.close()
+        }
+
+        val migratedDb = Room.databaseBuilder(context, FolioDatabase::class.java, dbFile.name)
+            .addMigrations(
+                FolioDatabase.MIGRATION_1_2,
+                FolioDatabase.MIGRATION_2_3,
+                FolioDatabase.MIGRATION_3_4,
+            )
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val book = migratedDb.bookDao().getBookById("b_mig")
+            assertNotNull(book)
+            assertEquals("Migrated Novel", book!!.title)
+            assertFalse(book.isLocked)
+            assertEquals("PENDING_UPSERT", book.syncStatus)
+            assertEquals(1L, book.version)
+
+            val bookmark = migratedDb.bookmarkDao().getAllBookmarksOnce().firstOrNull { it.id == "bm_mig" }
+            assertNotNull(bookmark)
+            assertEquals(1500L, bookmark!!.updatedAt)
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
+        }
     }
 }

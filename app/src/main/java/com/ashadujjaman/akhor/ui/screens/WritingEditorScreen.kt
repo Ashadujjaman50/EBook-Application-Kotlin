@@ -10,6 +10,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +34,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
@@ -40,13 +47,15 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,6 +95,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -94,9 +105,15 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -110,8 +127,12 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ashadujjaman.akhor.data.local.LocalMediaManager
@@ -129,6 +150,7 @@ import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 import com.ashadujjaman.akhor.ui.theme.containsBengaliScript
 import com.ashadujjaman.akhor.ui.theme.parseHexColorOrNull
 import com.ashadujjaman.akhor.ui.theme.resolveEditorialFontFamily
+import com.ashadujjaman.akhor.ui.viewmodel.EditorCloudSyncState
 import com.ashadujjaman.akhor.ui.viewmodel.EditorTargetType
 import com.ashadujjaman.akhor.ui.viewmodel.EditorViewModel
 import com.ashadujjaman.akhor.ui.viewmodel.SaveStatus
@@ -136,6 +158,7 @@ import com.mohamedrejeb.richeditor.model.RichTextState
 import com.mohamedrejeb.richeditor.model.rememberRichTextState
 import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -230,6 +253,22 @@ fun WritingEditorScreen(
         SaveStatus.UNSAVED -> "Unsaved"
     }
 
+    var dismissSelectionMenuNonce by remember { mutableIntStateOf(0) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press) {
+                            dismissSelectionMenuNonce++
+                        }
+                    }
+                }
+            },
+    ) {
     Scaffold(
         topBar = {
             Surface(
@@ -267,18 +306,14 @@ fun WritingEditorScreen(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                flushAllRichSections()
-                                editorViewModel.saveNow()
-                            },
-                            modifier = Modifier.testTag("editor_manual_save_button"),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Save,
-                                contentDescription = "Save now",
-                                tint = colors.primary,
+                        if (uiState.isCloudDocument && uiState.cloudSyncState != EditorCloudSyncState.HIDDEN) {
+                            EditorCloudSyncButton(
+                                state = uiState.cloudSyncState,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    flushAllRichSections()
+                                    editorViewModel.syncCloudNow()
+                                },
                             )
                         }
                         if (uiState.targetType == EditorTargetType.CHAPTER &&
@@ -322,14 +357,16 @@ fun WritingEditorScreen(
                                         editorViewModel.insertDividerAtCursor()
                                     },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Save Now") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        flushAllRichSections()
-                                        editorViewModel.saveNow()
-                                    },
-                                )
+                                if (uiState.isCloudDocument) {
+                                    DropdownMenuItem(
+                                        text = { Text("Sync to Cloud") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            flushAllRichSections()
+                                            editorViewModel.syncCloudNow()
+                                        },
+                                    )
+                                }
                             }
                         }
                     },
@@ -425,6 +462,7 @@ fun WritingEditorScreen(
                     onSelectBlockType = { targetType ->
                         val st = activeRichState
                         if (st != null) {
+                            var syncedDirectly = false
                             when (targetType) {
                                 BlockType.BULLET_LIST -> st.toggleUnorderedList()
                                 BlockType.ORDERED_LIST -> st.toggleOrderedList()
@@ -441,15 +479,25 @@ fun WritingEditorScreen(
                                     st.toggleSpanStyle(SpanStyle(fontSize = 18.5.sp, fontWeight = FontWeight.Medium))
                                 }
                                 BlockType.BLOCKQUOTE -> {
-                                    st.toggleSpanStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                                    flushAllRichSections()
+                                    editorViewModel.setActiveBlockType(BlockType.BLOCKQUOTE)
+                                    syncedDirectly = true
                                 }
                                 else -> {
                                     clearHeadingSpans(st)
                                     if (st.isUnorderedList) st.toggleUnorderedList()
                                     if (st.isOrderedList) st.toggleOrderedList()
+                                    val activeBlock = uiState.blocks.find { it.id == uiState.activeBlockId }
+                                    if (activeBlock?.type == BlockType.BLOCKQUOTE) {
+                                        flushAllRichSections()
+                                        editorViewModel.setActiveBlockType(BlockType.PARAGRAPH)
+                                        syncedDirectly = true
+                                    }
                                 }
                             }
-                            flushAllRichSections()
+                            if (!syncedDirectly) {
+                                flushAllRichSections()
+                            }
                         } else {
                             editorViewModel.setActiveBlockType(targetType)
                         }
@@ -688,6 +736,7 @@ fun WritingEditorScreen(
                                     externalSyncVersion = uiState.externalSyncVersion,
                                     defaultFontKey = defaultFontKey,
                                     defaultLineSpacingSp = defaultLineSpacingSp,
+                                    dismissSelectionMenuNonce = dismissSelectionMenuNonce,
                                     onRegisterState = { state, flushFn ->
                                         sectionRichStates[canvasItem.anchorBlockId] = state
                                         sectionFlushHandlers[canvasItem.anchorBlockId] = flushFn
@@ -749,6 +798,7 @@ fun WritingEditorScreen(
                 }
             }
         }
+    }
     }
 
     if (showInsertImageSheet) {
@@ -823,6 +873,7 @@ private fun RichComposeSectionEditor(
     externalSyncVersion: Int,
     defaultFontKey: String,
     defaultLineSpacingSp: Float,
+    dismissSelectionMenuNonce: Int,
     onRegisterState: (RichTextState, () -> Unit) -> Unit,
     onUnregisterState: () -> Unit,
     onFocused: (TextRange) -> Unit,
@@ -839,6 +890,9 @@ private fun RichComposeSectionEditor(
     var lastLoadedSyncVersion by remember(section.anchorBlockId) { mutableIntStateOf(-1) }
     var lastSyncedHtml by remember(section.anchorBlockId) { mutableStateOf("") }
     var pendingWordSelection by remember(section.anchorBlockId) { mutableStateOf<TextRange?>(null) }
+    var isSelectionMenuVisible by remember(section.anchorBlockId) { mutableStateOf(false) }
+    var isAllSelectedMenuMode by remember(section.anchorBlockId) { mutableStateOf(false) }
+    var toolbarCallbacks by remember(section.anchorBlockId) { mutableStateOf<EditorToolbarCallbacks?>(null) }
 
     val latestBlocks by rememberUpdatedState(section.ranges.map { it.block })
     val latestOnSynced by rememberUpdatedState(onSyncedBlocks)
@@ -892,7 +946,15 @@ private fun RichComposeSectionEditor(
         androidx.compose.runtime.withFrameNanos { }
         richState.selection = target
         latestOnSelectionChange(target)
+        isSelectionMenuVisible = true
         pendingWordSelection = null
+    }
+
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            isSelectionMenuVisible = false
+            toolbarCallbacks = null
+        }
     }
 
     LaunchedEffect(isActive, focusRequestNonce) {
@@ -909,6 +971,14 @@ private fun RichComposeSectionEditor(
     val plainText = richState.annotatedString.text
     val hasBengali = plainText.containsBengaliScript()
     val leadFont = resolveEditorialFontFamily(leadBlock.fontFamilyKey ?: defaultFontKey, hasBengali)
+    val density = LocalDensity.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
+
+    val offsetMapping = remember(plainText, textLayoutResult?.layoutInput?.text?.text) {
+        val visTxt = textLayoutResult?.layoutInput?.text?.text ?: plainText
+        computeExactOffsetMapping(plainText, visTxt)
+    }
 
     val effectiveLineSpacingSp = defaultLineSpacingSp.coerceIn(18f, 36f)
     val lineHeightBehavior = remember {
@@ -918,124 +988,396 @@ private fun RichComposeSectionEditor(
         )
     }
 
+    val selectionColors = TextSelectionColors(
+        handleColor = if (richState.selection.collapsed) colors.primary else Color.Transparent,
+        backgroundColor = colors.primary.copy(alpha = 0.28f),
+    )
+
+    // Filter out PressInteraction.Press from BasicRichTextEditor's internal collector so
+    // richeditor-compose's lineCount vs richParagraphList.size workaround cannot drop cursor
+    // taps or cursor drags on wrapped lines (Line 2, Line 3, etc.) inside a paragraph.
+    val editorInteractionSource = remember {
+        val delegate = MutableInteractionSource()
+        object : MutableInteractionSource by delegate {
+            override val interactions = delegate.interactions.filterNot { it is PressInteraction.Press }
+        }
+    }
+
+    val closeSelectionMenu: () -> Unit = {
+        isSelectionMenuVisible = false
+        isAllSelectedMenuMode = false
+        toolbarCallbacks = null
+    }
+
+    LaunchedEffect(dismissSelectionMenuNonce) {
+        if (dismissSelectionMenuNonce > 0) {
+            closeSelectionMenu()
+        }
+    }
+
+    // Intercept BasicTextField's TextToolbar requests so Android's system floating ActionMode
+    // toolbar never duplicates or overlaps AKHOR's custom selection/clipboard menu.
+    val customTextToolbar = remember(section.anchorBlockId) {
+        object : TextToolbar {
+            override var status: TextToolbarStatus = TextToolbarStatus.Hidden
+                private set
+
+            override fun showMenu(
+                rect: Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?,
+            ) {
+                status = TextToolbarStatus.Shown
+                toolbarCallbacks = EditorToolbarCallbacks(
+                    onCopyRequested = onCopyRequested,
+                    onPasteRequested = onPasteRequested,
+                    onCutRequested = onCutRequested,
+                    onSelectAllRequested = onSelectAllRequested,
+                )
+                isAllSelectedMenuMode = false
+                isSelectionMenuVisible = true
+            }
+
+            override fun hide() {
+                status = TextToolbarStatus.Hidden
+                if (pendingWordSelection == null) {
+                    closeSelectionMenu()
+                }
+            }
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        BasicRichTextEditor(
-            state = richState,
-            textStyle = TextStyle(
-                fontFamily = leadFont,
-                fontSize = 17.5.sp,
-                lineHeight = effectiveLineSpacingSp.sp,
-                lineHeightStyle = lineHeightBehavior,
-                color = colors.textPrimary,
-            ),
-            cursorBrush = SolidColor(colors.primary),
-            onTextLayout = { layout -> textLayoutResult = layout },
-            decorationBox = { innerTextField ->
-                Box(
+        Box(modifier = Modifier.weight(1f)) {
+            CompositionLocalProvider(
+                LocalTextSelectionColors provides selectionColors,
+                LocalTextToolbar provides customTextToolbar,
+            ) {
+                BasicRichTextEditor(
+                    state = richState,
+                    interactionSource = editorInteractionSource,
+                    textStyle = TextStyle(
+                        fontFamily = leadFont,
+                        fontSize = 17.5.sp,
+                        lineHeight = effectiveLineSpacingSp.sp,
+                        lineHeightStyle = lineHeightBehavior,
+                        color = colors.textPrimary,
+                    ),
+                    cursorBrush = SolidColor(colors.primary),
+                    onTextLayout = { layout -> textLayoutResult = layout },
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 40.dp),
+                        ) {
+                            if (plainText.isEmpty() && (section.isFirstSection || isActive)) {
+                                Text(
+                                    text = when (leadBlock.type) {
+                                        BlockType.HEADING_1, BlockType.HEADING_2, BlockType.HEADING_3 -> "Section heading…"
+                                        BlockType.BLOCKQUOTE -> "Write a quote or inner reflection…"
+                                        BlockType.BULLET_LIST, BlockType.ORDERED_LIST -> "List item…"
+                                        else -> "Begin writing your story here…"
+                                    },
+                                    fontFamily = leadFont,
+                                    fontSize = 17.5.sp,
+                                    lineHeight = effectiveLineSpacingSp.sp,
+                                    color = colors.textSecondary.copy(alpha = 0.55f),
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 40.dp),
-                ) {
-                    if (plainText.isEmpty() && (section.isFirstSection || isActive)) {
-                        Text(
-                            text = when (leadBlock.type) {
-                                BlockType.HEADING_1, BlockType.HEADING_2, BlockType.HEADING_3 -> "Section heading…"
-                                BlockType.BLOCKQUOTE -> "Write a quote or inner reflection…"
-                                BlockType.BULLET_LIST, BlockType.ORDERED_LIST -> "List item…"
-                                else -> "Begin writing your story here…"
-                            },
-                            fontFamily = leadFont,
-                            fontSize = 17.5.sp,
-                            lineHeight = effectiveLineSpacingSp.sp,
-                            color = colors.textSecondary.copy(alpha = 0.55f),
-                        )
-                    }
-                    innerTextField()
-                }
-            },
-            modifier = Modifier
-                .weight(1f)
-                .focusRequester(focusRequester)
-                .pointerInput(section.anchorBlockId) {
-                    var lastTapUpTimeMs = 0L
-                    var lastTapUpPos = Offset.Zero
-                    var downId: PointerId? = null
-                    var downPos = Offset.Zero
-                    var downTimeMs = 0L
-                    var movedTooMuch = false
-                    val doubleTapMaxDelayMs = viewConfiguration.doubleTapTimeoutMillis.coerceAtLeast(380L)
-                    val tapSlopPx = viewConfiguration.touchSlop * 2.5f
-                    val doubleTapSlopPx = viewConfiguration.touchSlop * 6f
+                        .focusRequester(focusRequester)
+                        .pointerInput(section.anchorBlockId) {
+                            var lastTapUpTimeMs = 0L
+                            var lastTapUpPos = Offset.Zero
+                            var downId: PointerId? = null
+                            var downPos = Offset.Zero
+                            var downTimeMs = 0L
+                            var movedTooMuch = false
+                            val doubleTapMaxDelayMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(220L, 350L)
+                            val tapSlopPx = viewConfiguration.touchSlop * 2.5f
+                            val doubleTapSlopPx = viewConfiguration.touchSlop * 2.5f
 
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val changes = event.changes
-                            if (changes.isEmpty()) continue
-                            when (event.type) {
-                                PointerEventType.Press -> {
-                                    if (changes.size == 1) {
-                                        val c = changes.first()
-                                        downId = c.id
-                                        downPos = c.position
-                                        downTimeMs = c.uptimeMillis
-                                        movedTooMuch = false
-                                    } else {
-                                        downId = null
-                                    }
-                                }
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val changes = event.changes
+                                    if (changes.isEmpty()) continue
+                                    when (event.type) {
+                                        PointerEventType.Press -> {
+                                            if (changes.size == 1) {
+                                                val c = changes.first()
+                                                downId = c.id
+                                                downPos = c.position
+                                                downTimeMs = c.uptimeMillis
+                                                movedTooMuch = false
+                                            } else {
+                                                downId = null
+                                            }
+                                        }
 
-                                PointerEventType.Move -> {
-                                    val c = changes.firstOrNull { it.id == downId }
-                                    if (c != null && (c.position - downPos).getDistance() > tapSlopPx) {
-                                        movedTooMuch = true
-                                    }
-                                }
+                                        PointerEventType.Move -> {
+                                            val c = changes.firstOrNull { it.id == downId }
+                                            if (c != null && (c.position - downPos).getDistance() > tapSlopPx) {
+                                                movedTooMuch = true
+                                            }
+                                        }
 
-                                PointerEventType.Release -> {
-                                    val c = changes.firstOrNull { it.id == downId }
-                                    if (c != null && !movedTooMuch && (c.uptimeMillis - downTimeMs) <= 320L) {
-                                        val now = c.uptimeMillis
-                                        val pos = c.position
-                                        val isDoubleTap = lastTapUpTimeMs > 0L &&
-                                            (now - lastTapUpTimeMs) in 1L..doubleTapMaxDelayMs &&
-                                            (pos - lastTapUpPos).getDistance() <= doubleTapSlopPx
-                                        if (isDoubleTap) {
-                                            val layout = textLayoutResult
-                                            val currentTxt = richState.annotatedString.text
-                                            if (layout != null && currentTxt.isNotEmpty()) {
-                                                val offset = layout.getOffsetForPosition(pos).coerceIn(0, currentTxt.length)
-                                                val wordRange = RichContentUtils.findWordRangeAt(currentTxt, offset)
-                                                if (!wordRange.collapsed) {
-                                                    pendingWordSelection = wordRange
-                                                    richState.selection = wordRange
-                                                    latestOnSelectionChange(wordRange)
+                                        PointerEventType.Release -> {
+                                            val c = changes.firstOrNull { it.id == downId }
+                                            if (c != null && !movedTooMuch && (c.uptimeMillis - downTimeMs) <= 320L) {
+                                                val now = c.uptimeMillis
+                                                val pos = c.position
+                                                val isDoubleTap = lastTapUpTimeMs > 0L &&
+                                                    (now - lastTapUpTimeMs) in 1L..doubleTapMaxDelayMs &&
+                                                    (pos - lastTapUpPos).getDistance() <= doubleTapSlopPx
+                                                if (isDoubleTap) {
+                                                    val layout = textLayoutResult
+                                                    val currentTxt = richState.annotatedString.text
+                                                    if (layout != null && currentTxt.isNotEmpty() && layout.lineCount > 0) {
+                                                        val visOffset = layout.getOffsetForPosition(pos)
+                                                            .coerceIn(0, layout.layoutInput.text.length)
+                                                        val origOffset = offsetMapping.transformedToOriginal(visOffset)
+                                                            .coerceIn(0, currentTxt.length)
+                                                        val wordRange = RichContentUtils.findWordRangeAt(currentTxt, origOffset)
+                                                        if (!wordRange.collapsed) {
+                                                            pendingWordSelection = wordRange
+                                                            richState.selection = wordRange
+                                                            latestOnSelectionChange(wordRange)
+                                                            isAllSelectedMenuMode = false
+                                                            isSelectionMenuVisible = true
+                                                        }
+                                                    }
+                                                    lastTapUpTimeMs = 0L
+                                                } else {
+                                                    lastTapUpTimeMs = now
+                                                    lastTapUpPos = pos
                                                 }
                                             }
-                                            lastTapUpTimeMs = 0L
-                                        } else {
-                                            lastTapUpTimeMs = now
-                                            lastTapUpPos = pos
+                                            downId = null
                                         }
                                     }
-                                    downId = null
                                 }
                             }
                         }
-                    }
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                onFocused(richState.selection)
+                            }
+                        }
+                        .testTag("editor_text_block_${section.anchorBlockId}"),
+                )
+            }
+
+            // Dual Start & End Text Selection Handles + Quick Copy/Cut/Select All Menu
+            val layout = textLayoutResult
+            if (isActive && !richState.selection.collapsed && layout != null && layout.lineCount > 0) {
+                val maxOrig = plainText.length
+                val maxVis = layout.layoutInput.text.length
+                val selMin = richState.selection.min.coerceIn(0, maxOrig)
+                val selMax = richState.selection.max.coerceIn(selMin, maxOrig)
+                if (selMax > selMin) {
+                    val visStart = offsetMapping.originalToTransformed(selMin).coerceIn(0, maxVis)
+                    val visEnd = offsetMapping.originalToTransformed(selMax).coerceIn(visStart, maxVis)
+                    val startRect = layout.getCursorRect(visStart)
+                    val endRect = layout.getCursorRect(visEnd)
+
+                    val startMidAnchor by rememberUpdatedState(Offset(startRect.left, (startRect.top + startRect.bottom) / 2f))
+                    val endMidAnchor by rememberUpdatedState(Offset(endRect.left, (endRect.top + endRect.bottom) / 2f))
+                    val latestMin by rememberUpdatedState(selMin)
+                    val latestMax by rememberUpdatedState(selMax)
+                    val latestMapping by rememberUpdatedState(offsetMapping)
+                    val latestLayout by rememberUpdatedState(layout)
+
+                    val tipEndPadPx = with(density) { 28.dp.roundToPx() }
+                    val tipStartPadPx = with(density) { 8.dp.roundToPx() }
+                    val tipTopPadPx = with(density) { 2.dp.roundToPx() }
+
+                    // Start Handle (Point anchored at startRect.left, startRect.bottom)
+                    SelectionPointHandle(
+                        isStart = true,
+                        handleColor = colors.primary,
+                        borderColor = colors.surface,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = startRect.left.roundToInt() - tipEndPadPx,
+                                    y = startRect.bottom.roundToInt() - tipTopPadPx,
+                                )
+                            }
+                            .pointerInput(section.anchorBlockId) {
+                                var dragCursor = Offset.Zero
+                                detectDragGestures(
+                                    onDragStart = { dragCursor = startMidAnchor },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragCursor += dragAmount
+                                        val curLayout = latestLayout
+                                        val curVisMax = curLayout.layoutInput.text.length
+                                        val vis = curLayout.getOffsetForPosition(dragCursor).coerceIn(0, curVisMax)
+                                        val orig = latestMapping.transformedToOriginal(vis).coerceIn(0, maxOrig)
+                                        val fixedEnd = latestMax
+                                        if (orig != latestMin && orig != fixedEnd) {
+                                            val updatedRange = if (orig < fixedEnd) {
+                                                TextRange(orig, fixedEnd)
+                                            } else {
+                                                TextRange(fixedEnd, orig)
+                                            }
+                                            richState.selection = updatedRange
+                                            latestOnSelectionChange(updatedRange)
+                                        }
+                                    },
+                                )
+                            }
+                            .testTag("editor_selection_start_handle"),
+                    )
+
+                    // End Handle (Point anchored at endRect.left, endRect.bottom)
+                    SelectionPointHandle(
+                        isStart = false,
+                        handleColor = colors.primary,
+                        borderColor = colors.surface,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = endRect.left.roundToInt() - tipStartPadPx,
+                                    y = endRect.bottom.roundToInt() - tipTopPadPx,
+                                )
+                            }
+                            .pointerInput(section.anchorBlockId) {
+                                var dragCursor = Offset.Zero
+                                detectDragGestures(
+                                    onDragStart = { dragCursor = endMidAnchor },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragCursor += dragAmount
+                                        val curLayout = latestLayout
+                                        val curVisMax = curLayout.layoutInput.text.length
+                                        val vis = curLayout.getOffsetForPosition(dragCursor).coerceIn(0, curVisMax)
+                                        val orig = latestMapping.transformedToOriginal(vis).coerceIn(0, maxOrig)
+                                        val fixedStart = latestMin
+                                        if (orig != latestMax && orig != fixedStart) {
+                                            val updatedRange = if (orig > fixedStart) {
+                                                TextRange(fixedStart, orig)
+                                            } else {
+                                                TextRange(orig, fixedStart)
+                                            }
+                                            richState.selection = updatedRange
+                                            latestOnSelectionChange(updatedRange)
+                                        }
+                                    },
+                                )
+                            }
+                            .testTag("editor_selection_end_handle"),
+                    )
                 }
-                .onFocusChanged { focusState ->
-                    if (focusState.isFocused) {
-                        onFocused(richState.selection)
+            }
+
+            // Compact Floating Selection & Clipboard Menu (AKHOR custom menu; system ActionMode suppressed)
+            if (isActive && isSelectionMenuVisible && layout != null && layout.lineCount > 0) {
+                val maxOrig = plainText.length
+                val maxVis = layout.layoutInput.text.length
+                val selMin = richState.selection.min.coerceIn(0, maxOrig)
+                val selMax = richState.selection.max.coerceIn(selMin, maxOrig)
+                val hasSelection = !richState.selection.collapsed && selMax > selMin
+                @Suppress("DEPRECATION")
+                val clipText = clipboardManager.getText()?.text?.takeIf { it.isNotEmpty() }
+                val canPaste = clipText != null || toolbarCallbacks?.onPasteRequested != null
+                val canSelectAll = hasSelection || (plainText.isNotEmpty() && toolbarCallbacks?.onSelectAllRequested != null)
+
+                if (hasSelection || canPaste || canSelectAll) {
+                    val visStart = offsetMapping.originalToTransformed(selMin).coerceIn(0, maxVis)
+                    val visEnd = offsetMapping.originalToTransformed(selMax).coerceIn(visStart, maxVis)
+                    val startRect = layout.getCursorRect(visStart)
+                    val endRect = layout.getCursorRect(visEnd)
+                    val showPaste = !isAllSelectedMenuMode && canPaste
+                    val showSelectAll = !isAllSelectedMenuMode && canSelectAll
+                    val estimatedMenuWidthDp = when {
+                        isAllSelectedMenuMode -> 116.dp
+                        hasSelection && showPaste -> 252.dp
+                        hasSelection -> 196.dp
+                        showPaste && showSelectAll -> 150.dp
+                        else -> 84.dp
                     }
+                    val menuOffsetY = with(density) {
+                        val aboveY = startRect.top.roundToInt() - 46.dp.roundToPx()
+                        if (aboveY >= 0) aboveY else (endRect.bottom.roundToInt() + 28.dp.roundToPx())
+                    }
+                    val menuOffsetX = with(density) {
+                        (startRect.left.roundToInt() - 12.dp.roundToPx())
+                            .coerceIn(0, (layout.size.width - estimatedMenuWidthDp.roundToPx()).coerceAtLeast(0))
+                    }
+                    SelectionMenuBar(
+                        offset = IntOffset(x = menuOffsetX, y = menuOffsetY),
+                        borderColor = colors.border,
+                        surfaceColor = colors.surface,
+                        onDismissRequest = closeSelectionMenu,
+                        onCopy = if (hasSelection) {
+                            {
+                                clipboardManager.setText(AnnotatedString(plainText.substring(selMin, selMax)))
+                                val collapsed = TextRange(selMax)
+                                richState.selection = collapsed
+                                latestOnSelectionChange(collapsed)
+                                closeSelectionMenu()
+                            }
+                        } else {
+                            null
+                        },
+                        onPaste = if (showPaste) {
+                            {
+                                if (clipText != null) {
+                                    if (hasSelection) {
+                                        richState.replaceSelectedText(clipText)
+                                    } else {
+                                        richState.addTextAfterSelection(clipText)
+                                    }
+                                    flushSection()
+                                    latestOnSelectionChange(richState.selection)
+                                } else {
+                                    toolbarCallbacks?.onPasteRequested?.invoke()
+                                }
+                                closeSelectionMenu()
+                            }
+                        } else {
+                            null
+                        },
+                        onCut = if (hasSelection) {
+                            {
+                                clipboardManager.setText(AnnotatedString(plainText.substring(selMin, selMax)))
+                                richState.removeSelectedText()
+                                flushSection()
+                                latestOnSelectionChange(richState.selection)
+                                closeSelectionMenu()
+                            }
+                        } else {
+                            null
+                        },
+                        onSelectAll = if (showSelectAll) {
+                            {
+                                val full = TextRange(0, maxOrig)
+                                richState.selection = full
+                                latestOnSelectionChange(full)
+                                isAllSelectedMenuMode = true
+                                isSelectionMenuVisible = true
+                            }
+                        } else {
+                            null
+                        },
+                    )
                 }
-                .testTag("editor_text_block_${section.anchorBlockId}"),
-        )
+            }
+        }
 
         if (section.ranges.size == 1 && plainText.isEmpty() && !section.isFirstSection && isActive) {
             IconButton(
@@ -1050,6 +1392,154 @@ private fun RichComposeSectionEditor(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SelectionPointHandle(
+    isStart: Boolean,
+    handleColor: Color,
+    borderColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val teardropShape = if (isStart) {
+        RoundedCornerShape(
+            topStartPercent = 50,
+            topEndPercent = 0,
+            bottomStartPercent = 50,
+            bottomEndPercent = 50,
+        )
+    } else {
+        RoundedCornerShape(
+            topStartPercent = 0,
+            topEndPercent = 50,
+            bottomStartPercent = 50,
+            bottomEndPercent = 50,
+        )
+    }
+    Box(
+        modifier = modifier.size(36.dp),
+        contentAlignment = if (isStart) Alignment.TopEnd else Alignment.TopStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(
+                    top = 2.dp,
+                    start = if (isStart) 0.dp else 8.dp,
+                    end = if (isStart) 8.dp else 0.dp,
+                )
+                .size(20.dp)
+                .shadow(3.dp, teardropShape)
+                .clip(teardropShape)
+                .background(handleColor)
+                .border(1.5.dp, borderColor, teardropShape),
+        )
+    }
+}
+
+private data class EditorToolbarCallbacks(
+    val onCopyRequested: (() -> Unit)? = null,
+    val onPasteRequested: (() -> Unit)? = null,
+    val onCutRequested: (() -> Unit)? = null,
+    val onSelectAllRequested: (() -> Unit)? = null,
+)
+
+@Composable
+private fun SelectionMenuBar(
+    offset: IntOffset,
+    borderColor: Color,
+    surfaceColor: Color,
+    onDismissRequest: () -> Unit,
+    onCopy: (() -> Unit)? = null,
+    onPaste: (() -> Unit)? = null,
+    onCut: (() -> Unit)? = null,
+    onSelectAll: (() -> Unit)? = null,
+) {
+    Popup(
+        alignment = Alignment.TopStart,
+        offset = offset,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnClickOutside = true,
+            clippingEnabled = false,
+        ),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = surfaceColor,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.testTag("editor_selection_menu"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                onCopy?.let { SelectionActionChip("Copy", it) }
+                onPaste?.let { SelectionActionChip("Paste", it) }
+                onCut?.let { SelectionActionChip("Cut", it) }
+                onSelectAll?.let { SelectionActionChip("Select All", it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionChip(
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = AkhorTheme.colors
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.textPrimary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
+}
+
+private fun computeExactOffsetMapping(
+    origText: String,
+    visText: String,
+): androidx.compose.ui.text.input.OffsetMapping {
+    if (origText == visText || origText.length == visText.length) {
+        return androidx.compose.ui.text.input.OffsetMapping.Identity
+    }
+    val origToVis = IntArray(origText.length + 1)
+    val visToOrig = IntArray(visText.length + 1)
+    var i = 0
+    var j = 0
+    while (i < origText.length && j < visText.length) {
+        origToVis[i] = j
+        visToOrig[j] = i
+        if (origText[i] == visText[j]) {
+            i++
+            j++
+        } else if (visText.length - j > origText.length - i) {
+            j++
+        } else {
+            i++
+        }
+    }
+    while (i <= origText.length) {
+        origToVis[i] = j.coerceIn(0, visText.length)
+        i++
+    }
+    while (j <= visText.length) {
+        visToOrig[j] = i.coerceIn(0, origText.length)
+        j++
+    }
+    return object : androidx.compose.ui.text.input.OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int =
+            origToVis[offset.coerceIn(0, origText.length)]
+
+        override fun transformedToOriginal(offset: Int): Int =
+            visToOrig[offset.coerceIn(0, visText.length)]
     }
 }
 
@@ -1211,6 +1701,63 @@ private fun EditableInlineImageBlock(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorCloudSyncButton(
+    state: EditorCloudSyncState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (state == EditorCloudSyncState.HIDDEN) return
+    val colors = AkhorTheme.colors
+    val (bgColor, borderColor, iconTint) = when (state) {
+        EditorCloudSyncState.SYNCED -> Triple(colors.successSoft, colors.success.copy(alpha = 0.4f), colors.success)
+        EditorCloudSyncState.ERROR -> Triple(colors.warningSoft, colors.warning.copy(alpha = 0.45f), colors.warning)
+        EditorCloudSyncState.PENDING -> Triple(colors.softSurface, colors.primary.copy(alpha = 0.3f), colors.primary)
+        EditorCloudSyncState.SYNCING -> Triple(colors.surface, colors.border, colors.primary)
+        EditorCloudSyncState.HIDDEN -> return
+    }
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .padding(end = 4.dp)
+            .size(34.dp)
+            .clip(CircleShape)
+            .clickable(enabled = state != EditorCloudSyncState.SYNCING, onClick = onClick)
+            .testTag("editor_cloud_sync_button"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when (state) {
+                EditorCloudSyncState.SYNCING -> CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = iconTint,
+                )
+                EditorCloudSyncState.SYNCED -> Icon(
+                    imageVector = Icons.Rounded.CloudDone,
+                    contentDescription = "Synced to cloud",
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                EditorCloudSyncState.PENDING -> Icon(
+                    imageVector = Icons.Rounded.CloudSync,
+                    contentDescription = "Cloud sync pending",
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                EditorCloudSyncState.ERROR -> Icon(
+                    imageVector = Icons.Rounded.CloudOff,
+                    contentDescription = "Cloud sync paused, tap to retry",
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                EditorCloudSyncState.HIDDEN -> Unit
             }
         }
     }

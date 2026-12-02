@@ -40,6 +40,7 @@ import com.ashadujjaman.akhor.domain.model.RichContentUtils
 import com.ashadujjaman.akhor.domain.model.SearchResult
 import com.ashadujjaman.akhor.domain.model.SearchResultType
 import com.ashadujjaman.akhor.domain.model.StorageUsageStats
+import com.ashadujjaman.akhor.domain.model.SyncStatus
 import com.ashadujjaman.akhor.domain.model.TextSpanStyle
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.ui.theme.containsBengaliScript
@@ -88,10 +89,11 @@ private suspend fun cleanupUnreferencedMedia(
         }
     }
 
+    val deleteNow = System.currentTimeMillis()
     for (uri in ownedCandidates) {
         if (uri !in referenced) {
             mediaManager.deleteLocalUriIfOwned(uri)
-            imageAssetDao.deleteByUri(uri)
+            imageAssetDao.softDeleteByUri(uri, deleteNow)
         }
     }
 }
@@ -103,6 +105,7 @@ class LocalBookRepository(
     private val writingEntryDao: WritingEntryDao,
     private val imageAssetDao: ImageAssetDao,
     private val mediaManager: LocalMediaManager,
+    private val bookmarkDao: BookmarkDao? = null,
 ) : BookRepository {
 
     override fun observeAllBooks(): Flow<List<Book>> =
@@ -132,7 +135,20 @@ class LocalBookRepository(
         bookDao.getBookById(bookId)?.toDomain()
 
     override suspend fun upsertBook(book: Book) {
-        bookDao.upsert(book.toEntity())
+        val existing = bookDao.getBookById(book.id)
+        val nextVersion = if (existing != null && existing.lastSyncedAt > 0L) {
+            maxOf(book.version, existing.version + 1)
+        } else {
+            maxOf(1L, book.version)
+        }
+        bookDao.upsert(
+            book.copy(
+                syncStatus = SyncStatus.PENDING_UPSERT,
+                isDeleted = false,
+                deletedAt = null,
+                version = nextVersion,
+            ).toEntity()
+        )
     }
 
     override suspend fun updateReadingPosition(bookId: String, chapterId: String, progress: Float) {
@@ -157,9 +173,12 @@ class LocalBookRepository(
         }
         imageAssetDao.getImagesForBookOnce(bookId).forEach { candidateUris.add(it.localUri) }
 
+        val deletedAt = System.currentTimeMillis()
         database.withTransaction {
-            imageAssetDao.deleteByBookId(bookId)
-            bookDao.deleteById(bookId)
+            imageAssetDao.softDeleteByBookId(bookId, deletedAt)
+            chapterDao.softDeleteByBookId(bookId, deletedAt)
+            bookmarkDao?.softDeleteByBookId(bookId, deletedAt)
+            bookDao.softDeleteById(bookId, deletedAt)
         }
         cleanupUnreferencedMedia(
             candidateUris = candidateUris,
@@ -181,8 +200,11 @@ class LocalBookRepository(
         }
         imageAssetDao.getAllImagesOnce().forEach { candidateUris.add(it.localUri) }
 
+        val deletedAt = System.currentTimeMillis()
         database.withTransaction {
-            bookDao.deleteAll()
+            chapterDao.softDeleteAll(deletedAt)
+            bookmarkDao?.softDeleteAll(deletedAt)
+            bookDao.softDeleteAll(deletedAt)
         }
         cleanupUnreferencedMedia(
             candidateUris = candidateUris,
@@ -202,6 +224,7 @@ class LocalChapterRepository(
     private val writingEntryDao: WritingEntryDao,
     private val imageAssetDao: ImageAssetDao,
     private val mediaManager: LocalMediaManager,
+    private val bookmarkDao: BookmarkDao? = null,
 ) : ChapterRepository {
 
     override fun observeChaptersForBook(bookId: String): Flow<List<Chapter>> =
@@ -218,7 +241,20 @@ class LocalChapterRepository(
 
     override suspend fun upsertChapter(chapter: Chapter) {
         database.withTransaction {
-            chapterDao.upsert(chapter.toEntity())
+            val existing = chapterDao.getChapterById(chapter.id)
+            val nextVersion = if (existing != null && existing.lastSyncedAt > 0L) {
+                maxOf(chapter.version, existing.version + 1)
+            } else {
+                maxOf(1L, chapter.version)
+            }
+            chapterDao.upsert(
+                chapter.copy(
+                    syncStatus = SyncStatus.PENDING_UPSERT,
+                    isDeleted = false,
+                    deletedAt = null,
+                    version = nextVersion,
+                ).toEntity()
+            )
             bookDao.touchBook(chapter.bookId, System.currentTimeMillis())
         }
     }
@@ -229,6 +265,13 @@ class LocalChapterRepository(
         blocks: List<RichBlock>,
     ) {
         val now = System.currentTimeMillis()
+        val previous = chapterDao.getChapterById(chapterId)
+        val oldUris = previous?.let { ch ->
+            RichContentSerializer.fromJson(ch.contentJson).mapNotNull { it.imageUri }.toSet()
+        }.orEmpty()
+        val newUris = blocks.mapNotNull { it.imageUri }.toSet()
+        val removedUris = oldUris - newUris
+
         val json = RichContentSerializer.toJson(blocks)
         val words = RichContentUtils.countWords(blocks)
         val chars = RichContentUtils.countCharacters(blocks)
@@ -238,6 +281,16 @@ class LocalChapterRepository(
             if (existing != null) {
                 bookDao.updateLastEditedChapter(existing.bookId, chapterId, now)
             }
+        }
+        if (removedUris.isNotEmpty()) {
+            cleanupUnreferencedMedia(
+                candidateUris = removedUris,
+                bookDao = bookDao,
+                chapterDao = chapterDao,
+                entryDao = writingEntryDao,
+                imageAssetDao = imageAssetDao,
+                mediaManager = mediaManager,
+            )
         }
     }
 
@@ -262,14 +315,16 @@ class LocalChapterRepository(
         }
         imageAssetDao.getImagesForChapterOnce(chapterId).forEach { candidateUris.add(it.localUri) }
 
+        val deletedAt = System.currentTimeMillis()
         database.withTransaction {
-            imageAssetDao.deleteByChapterId(chapterId)
-            chapterDao.deleteById(chapterId)
+            imageAssetDao.softDeleteByChapterId(chapterId, deletedAt)
+            bookmarkDao?.softDeleteByChapterId(chapterId, deletedAt)
+            chapterDao.softDeleteById(chapterId, deletedAt)
             val remaining = chapterDao.getChaptersForBookOnce(chapter.bookId)
             remaining.forEachIndexed { idx, ch ->
-                chapterDao.updateChapterNumber(ch.id, idx + 1)
+                chapterDao.updateChapterNumber(ch.id, idx + 1, deletedAt)
             }
-            bookDao.touchBook(chapter.bookId, System.currentTimeMillis())
+            bookDao.touchBook(chapter.bookId, deletedAt)
         }
 
         cleanupUnreferencedMedia(
@@ -299,7 +354,20 @@ class LocalWritingEntryRepository(
         entryDao.getEntryById(entryId)?.toDomain()
 
     override suspend fun upsertEntry(entry: WritingEntry) {
-        entryDao.upsert(entry.toEntity())
+        val existing = entryDao.getEntryById(entry.id)
+        val nextVersion = if (existing != null && existing.lastSyncedAt > 0L) {
+            maxOf(entry.version, existing.version + 1)
+        } else {
+            maxOf(1L, entry.version)
+        }
+        entryDao.upsert(
+            entry.copy(
+                syncStatus = SyncStatus.PENDING_UPSERT,
+                isDeleted = false,
+                deletedAt = null,
+                version = nextVersion,
+            ).toEntity()
+        )
     }
 
     override suspend fun saveEntryContent(
@@ -308,9 +376,26 @@ class LocalWritingEntryRepository(
         blocks: List<RichBlock>,
     ) {
         val now = System.currentTimeMillis()
+        val previous = entryDao.getEntryById(entryId)
+        val oldUris = previous?.let { e ->
+            RichContentSerializer.fromJson(e.contentJson).mapNotNull { it.imageUri }.toSet()
+        }.orEmpty()
+        val newUris = blocks.mapNotNull { it.imageUri }.toSet()
+        val removedUris = oldUris - newUris
+
         val json = RichContentSerializer.toJson(blocks)
         val words = RichContentUtils.countWords(blocks)
         entryDao.updateContent(entryId, title, json, words, now)
+        if (removedUris.isNotEmpty()) {
+            cleanupUnreferencedMedia(
+                candidateUris = removedUris,
+                bookDao = bookDao,
+                chapterDao = chapterDao,
+                entryDao = entryDao,
+                imageAssetDao = imageAssetDao,
+                mediaManager = mediaManager,
+            )
+        }
     }
 
     override suspend fun reorderEntries(orderedIds: List<String>) {
@@ -326,7 +411,7 @@ class LocalWritingEntryRepository(
         val candidateUris = RichContentSerializer.fromJson(entry.contentJson)
             .mapNotNull { it.imageUri }
             .toSet()
-        entryDao.deleteById(entryId)
+        entryDao.softDeleteById(entryId, System.currentTimeMillis())
         cleanupUnreferencedMedia(
             candidateUris = candidateUris,
             bookDao = bookDao,
@@ -342,7 +427,7 @@ class LocalWritingEntryRepository(
             .flatMap { RichContentSerializer.fromJson(it.contentJson) }
             .mapNotNull { it.imageUri }
             .toSet()
-        entryDao.deleteAll()
+        entryDao.softDeleteAll(System.currentTimeMillis())
         cleanupUnreferencedMedia(
             candidateUris = candidateUris,
             bookDao = bookDao,
@@ -373,10 +458,12 @@ class LocalImageRepository(
         sourceUri: Uri,
         bookId: String?,
         chapterId: String?,
+        userId: String,
     ): ImageAsset? {
         val imported = mediaManager.copyUriToPrivateStorage(sourceUri) ?: return null
         val asset = ImageAsset(
             id = UUID.randomUUID().toString(),
+            userId = userId,
             bookId = bookId,
             chapterId = chapterId,
             localUri = imported.uriString,
@@ -391,6 +478,7 @@ class LocalImageRepository(
     override suspend fun saveGalleryBitmap(
         bitmap: Bitmap,
         displayName: String?,
+        userId: String,
     ): ImageAsset? {
         val imported = mediaManager.saveBitmapToPrivateStorage(
             bitmap = bitmap,
@@ -399,6 +487,7 @@ class LocalImageRepository(
         ) ?: return null
         val asset = ImageAsset(
             id = UUID.randomUUID().toString(),
+            userId = userId,
             bookId = null,
             chapterId = LocalMediaManager.GALLERY_CHAPTER_MARKER,
             localUri = imported.uriString,
@@ -415,19 +504,25 @@ class LocalImageRepository(
         bitmap: Bitmap,
         displayName: String?,
     ): ImageAsset? {
-        val existing = imageAssetDao.getAllImagesOnce().find { it.id == assetId } ?: return null
+        val existing = imageAssetDao.getById(assetId) ?: return null
         val imported = mediaManager.saveBitmapToPrivateStorage(
             bitmap = bitmap,
             fileNamePrefix = "gal_",
             displayName = displayName ?: existing.fileName,
         ) ?: return null
         val oldUri = existing.localUri
+        val now = System.currentTimeMillis()
         val updated = existing.toDomain().copy(
             localUri = imported.uriString,
             fileName = imported.fileName,
             mimeType = imported.mimeType,
             fileSizeBytes = imported.fileSizeBytes,
-            createdAt = System.currentTimeMillis(),
+            remoteUrl = null,
+            storageKey = null,
+            syncStatus = SyncStatus.PENDING_UPSERT,
+            version = existing.version + 1,
+            updatedAt = now,
+            createdAt = now,
         )
         imageAssetDao.upsert(updated.toEntity())
         if (oldUri != imported.uriString) {
@@ -440,11 +535,13 @@ class LocalImageRepository(
         filePath: String,
         bookId: String?,
         chapterId: String?,
+        userId: String,
     ): ImageAsset? {
         val file = File(filePath)
         val imported = mediaManager.promoteCameraFileToPrivateStorage(file) ?: return null
         val asset = ImageAsset(
             id = UUID.randomUUID().toString(),
+            userId = userId,
             bookId = bookId,
             chapterId = chapterId,
             localUri = imported.uriString,
@@ -457,11 +554,10 @@ class LocalImageRepository(
     }
 
     override suspend fun deleteImageAsset(assetId: String) {
-        val assets = imageAssetDao.getAllImagesOnce()
-        val match = assets.find { it.id == assetId }
+        val match = imageAssetDao.getById(assetId)
         if (match != null) {
             mediaManager.deleteLocalUriIfOwned(match.localUri)
-            imageAssetDao.deleteById(assetId)
+            imageAssetDao.softDeleteById(assetId, System.currentTimeMillis())
         }
     }
 
@@ -490,15 +586,22 @@ class LocalBookmarkRepository(
         bookmarkDao.observeBookmarksForBook(bookId).map { list -> list.map { it.toDomain() } }
 
     override suspend fun upsertBookmark(bookmark: Bookmark) {
-        bookmarkDao.upsert(bookmark.toEntity())
+        bookmarkDao.upsert(
+            bookmark.copy(
+                syncStatus = SyncStatus.PENDING_UPSERT,
+                isDeleted = false,
+                deletedAt = null,
+                updatedAt = System.currentTimeMillis(),
+            ).toEntity()
+        )
     }
 
     override suspend fun deleteBookmark(bookmarkId: String) {
-        bookmarkDao.deleteById(bookmarkId)
+        bookmarkDao.softDeleteById(bookmarkId, System.currentTimeMillis())
     }
 
     override suspend fun deleteAllBookmarks() {
-        bookmarkDao.deleteAll()
+        bookmarkDao.softDeleteAll(System.currentTimeMillis())
     }
 }
 
@@ -636,12 +739,15 @@ class LocalLibraryExportService(
     private val moshi = Moshi.Builder().build()
     private val backupAdapter = moshi.adapter(FolioBackupPayload::class.java).indent("  ")
 
-    override suspend fun exportLibraryBackupJson(): String = withContext(Dispatchers.IO) {
+    override suspend fun exportLibraryBackupJson(includeLocked: Boolean): String = withContext(Dispatchers.IO) {
+        val allBooks = bookDao.getAllBooksOnce().map { it.toDomain() }
+        val exportedBooks = if (includeLocked) allBooks else allBooks.filter { !it.isLocked }
+        val includedBookIds = exportedBooks.map { it.id }.toSet()
         val payload = FolioBackupPayload(
-            books = bookDao.getAllBooksOnce().map { it.toDomain() },
-            chapters = chapterDao.getAllChaptersOnce().map { it.toDomain() },
+            books = exportedBooks,
+            chapters = chapterDao.getAllChaptersOnce().map { it.toDomain() }.filter { it.bookId in includedBookIds },
             entries = entryDao.getAllEntriesOnce().map { it.toDomain() },
-            bookmarks = bookmarkDao.getAllBookmarksOnce().map { it.toDomain() },
+            bookmarks = bookmarkDao.getAllBookmarksOnce().map { it.toDomain() }.filter { it.bookId in includedBookIds },
         )
         backupAdapter.toJson(payload)
     }
@@ -653,14 +759,15 @@ class LocalLibraryExportService(
             database.withTransaction {
                 val existingBookIds = bookDao.getAllBooksOnce().map { it.id }.toSet()
                 val validBookIds = existingBookIds + payload.books.map { it.id }
+                val importedChapters = payload.chapters.filter { it.bookId in validBookIds }
+                val existingChapterIds = chapterDao.getAllChaptersOnce().map { it.id }.toSet()
+                val validChapterIds = existingChapterIds + importedChapters.map { it.id }
 
                 payload.books.forEach { bookDao.upsert(it.toEntity()) }
-                payload.chapters
-                    .filter { it.bookId in validBookIds }
-                    .forEach { chapterDao.upsert(it.toEntity()) }
+                importedChapters.forEach { chapterDao.upsert(it.toEntity()) }
                 payload.entries.forEach { entryDao.upsert(it.toEntity()) }
                 payload.bookmarks
-                    .filter { it.bookId in validBookIds }
+                    .filter { it.bookId in validBookIds && it.chapterId in validChapterIds }
                     .forEach { bookmarkDao.upsert(it.toEntity()) }
             }
             payload.books.size
@@ -1073,6 +1180,24 @@ class LocalLibraryExportService(
                     context.contentResolver.openInputStream(parsed)?.use { stream ->
                         BitmapFactory.decodeStream(stream, null, decodeOpts(boundsOpts.outWidth))
                     }
+                }
+                (uriOrRef.startsWith("http://") || uriOrRef.startsWith("https://")) -> {
+                    var conn: java.net.HttpURLConnection? = null
+                    val bytes = try {
+                        conn = (java.net.URL(uriOrRef).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 10_000
+                            readTimeout = 15_000
+                            instanceFollowRedirects = true
+                        }
+                        if (conn.responseCode in 200..299) conn.inputStream.use { it.readBytes() } else null
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        conn?.disconnect()
+                    }
+                    if (bytes == null || bytes.isEmpty()) return null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts(boundsOpts.outWidth))
                 }
                 else -> {
                     val rawFile = File(uriOrRef)

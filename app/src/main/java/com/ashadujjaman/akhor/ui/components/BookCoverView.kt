@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -74,9 +75,13 @@ import com.ashadujjaman.akhor.domain.model.CoverTemplate
 import com.ashadujjaman.akhor.domain.model.ImageAsset
 import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 import kotlinx.coroutines.launch
+import com.ashadujjaman.akhor.ui.theme.CoverTitleTextColors
 import com.ashadujjaman.akhor.ui.theme.LiteraryCoverColors
 import com.ashadujjaman.akhor.ui.theme.containsBengaliScript
 import com.ashadujjaman.akhor.ui.theme.darkenBy
+import com.ashadujjaman.akhor.ui.theme.encodeCoverColorHex
+import com.ashadujjaman.akhor.ui.theme.extractCoverBgHex
+import com.ashadujjaman.akhor.ui.theme.extractCoverTitleHex
 import com.ashadujjaman.akhor.ui.theme.lightenBy
 import com.ashadujjaman.akhor.ui.theme.parseHexColorOrNull
 import com.ashadujjaman.akhor.ui.theme.resolveEditorialFontFamily
@@ -102,7 +107,12 @@ fun BookCoverView(
     badgeText: String? = null,
 ) {
     val colors = AkhorTheme.colors
-    val baseColor = parseHexColorOrNull(coverColorHex) ?: colors.primary
+    val baseColor = parseHexColorOrNull(extractCoverBgHex(coverColorHex)) ?: colors.primary
+    val customTitleColor = parseHexColorOrNull(extractCoverTitleHex(coverColorHex))
+    val titleColor = customTitleColor ?: Color(0xFFFFFDF9)
+    val subtitleColor = customTitleColor?.copy(alpha = 0.88f) ?: Color(0xFFF0ECE4)
+    val authorColor = customTitleColor?.copy(alpha = 0.90f) ?: CreamFoilAccent.copy(alpha = 0.92f)
+    val isDarkTitleInk = titleColor.luminance() < 0.35f
     val lighterTone = remember(baseColor) { baseColor.lightenBy(0.18f) }
     val deeperTone = remember(baseColor) { baseColor.darkenBy(0.28f) }
 
@@ -155,11 +165,19 @@ fun BookCoverView(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.16f),
-                                Color.Black.copy(alpha = 0.12f),
-                                Color.Black.copy(alpha = 0.68f),
-                            )
+                            colors = if (isDarkTitleInk) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.28f),
+                                    Color.White.copy(alpha = 0.34f),
+                                    Color.White.copy(alpha = 0.52f),
+                                )
+                            } else {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.16f),
+                                    Color.Black.copy(alpha = 0.12f),
+                                    Color.Black.copy(alpha = 0.68f),
+                                )
+                            }
                         )
                     )
             )
@@ -320,7 +338,7 @@ fun BookCoverView(
             ) {
                 Text(
                     text = title.ifBlank { "Untitled" },
-                    color = Color(0xFFFFFDF9),
+                    color = titleColor,
                     fontFamily = titleFont,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = if (compact) 12.5.sp else 17.sp,
@@ -333,7 +351,7 @@ fun BookCoverView(
                     Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = subtitle,
-                        color = Color(0xFFF0ECE4),
+                        color = subtitleColor,
                         fontFamily = titleFont,
                         fontSize = 10.5.sp,
                         lineHeight = 14.sp,
@@ -351,12 +369,12 @@ fun BookCoverView(
                     modifier = Modifier
                         .width(if (compact) 18.dp else 26.dp)
                         .height(1.5.dp)
-                        .background(SageMistAccent.copy(alpha = 0.85f))
+                        .background(authorColor.copy(alpha = 0.78f))
                 )
                 Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = authorName.ifBlank { "Me" }.uppercase(),
-                    color = CreamFoilAccent.copy(alpha = 0.92f),
+                    color = authorColor,
                     fontSize = if (compact) 8.sp else 9.sp,
                     letterSpacing = 1.3.sp,
                     maxLines = 1,
@@ -386,8 +404,10 @@ fun CoverDesignerSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTemplate by remember { mutableStateOf(initialTemplate) }
-    var selectedColorHex by remember { mutableStateOf(initialColorHex) }
+    var selectedColorHex by remember { mutableStateOf(extractCoverBgHex(initialColorHex)) }
+    var selectedTitleTextHex by remember { mutableStateOf(extractCoverTitleHex(initialColorHex) ?: "#FFFDF9") }
     var selectedImageUri by remember { mutableStateOf(initialImageUri) }
+    val encodedCoverColorHex = encodeCoverColorHex(selectedColorHex, selectedTitleTextHex)
     var customizerSourceUri by remember { mutableStateOf<String?>(null) }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -436,7 +456,7 @@ fun CoverDesignerSheet(
                 subtitle = subtitle,
                 authorName = authorName.ifBlank { "Me" },
                 coverTemplate = selectedTemplate,
-                coverColorHex = selectedColorHex,
+                coverColorHex = encodedCoverColorHex,
                 coverImageUri = selectedImageUri,
                 modifier = Modifier.width(146.dp),
             )
@@ -519,6 +539,50 @@ fun CoverDesignerSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "Title Text Color",
+                style = MaterialTheme.typography.labelLarge,
+                color = AkhorTheme.colors.textSecondary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(CoverTitleTextColors) { (hex, textColor) ->
+                    val isSelected = selectedTitleTextHex.equals(hex, ignoreCase = true)
+                    val isDarkSwatch = textColor.luminance() < 0.35f
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(textColor)
+                            .border(
+                                width = if (isSelected) 2.5.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    AkhorTheme.colors.border
+                                },
+                                shape = CircleShape,
+                            )
+                            .clickable { selectedTitleTextHex = hex }
+                            .testTag("cover_title_color_$hex"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Aa",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDarkSwatch) Color.White else Color(0xFF252B26),
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(18.dp))
 
             MediaFolderPickerSection(
@@ -580,7 +644,7 @@ fun CoverDesignerSheet(
             Spacer(modifier = Modifier.height(18.dp))
 
             Button(
-                onClick = { onApply(selectedTemplate, selectedColorHex, selectedImageUri) },
+                onClick = { onApply(selectedTemplate, encodedCoverColorHex, selectedImageUri) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

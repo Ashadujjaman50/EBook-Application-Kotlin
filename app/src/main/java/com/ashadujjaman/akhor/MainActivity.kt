@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.LibraryBooks
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.Home
@@ -40,11 +41,14 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -54,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,10 +88,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.ashadujjaman.akhor.data.FolioContainer
+import com.ashadujjaman.akhor.data.FolioContainerHolder
 import com.ashadujjaman.akhor.domain.model.AppPreferences
 import com.ashadujjaman.akhor.domain.model.AppThemeMode
 import com.ashadujjaman.akhor.domain.model.BookType
 import com.ashadujjaman.akhor.domain.model.SearchResultType
+import com.ashadujjaman.akhor.domain.model.SyncStatus
+import com.ashadujjaman.akhor.ui.components.PrimaryButton
+import com.ashadujjaman.akhor.ui.components.VerifyPinUnlockDialog
 import com.ashadujjaman.akhor.ui.screens.AuthWelcomeScreen
 import com.ashadujjaman.akhor.ui.screens.BookDetailsScreen
 import com.ashadujjaman.akhor.ui.screens.BookmarksScreen
@@ -145,7 +155,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = FolioContainer(applicationContext)
+        val container = FolioContainerHolder.getOrCreate(applicationContext)
         setContent {
             FolioApp(container = container)
         }
@@ -169,6 +179,8 @@ private fun FolioApp(container: FolioContainer) {
     val storageStats by folioViewModel.storageStats.collectAsStateWithLifecycle()
     val searchQuery by folioViewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by folioViewModel.searchResults.collectAsStateWithLifecycle()
+    val syncState by folioViewModel.syncState.collectAsStateWithLifecycle()
+    val syncingBookIds by folioViewModel.syncingBookIds.collectAsStateWithLifecycle()
     val snackbarMessage by folioViewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     val isDarkTheme = when (preferences.appThemeMode) {
@@ -213,17 +225,27 @@ private fun FolioApp(container: FolioContainer) {
 
         // Export / Import SAF Launchers
         var pendingExportBookId by rememberSaveable { mutableStateOf<String?>(null) }
+        var showBackupPinPrompt by rememberSaveable { mutableStateOf(false) }
 
         val exportBackupLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.CreateDocument("application/json")
         ) { uri ->
             if (uri != null) {
                 scope.launch {
-                    val json = container.exportService.exportLibraryBackupJson()
+                    val canIncludeLocked = preferences.authUser.isSignedIn &&
+                        (!preferences.isLockEnabled || isPrivateUnlocked)
+                    val json = container.exportService.exportLibraryBackupJson(includeLocked = canIncludeLocked)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
                     }
-                    folioViewModel.showMessage("Complete library backup saved")
+                    val hadProtectedBooks = !canIncludeLocked && booksWithStats.any { it.book.isLocked }
+                    folioViewModel.showMessage(
+                        if (hadProtectedBooks) {
+                            "Backup saved (Private books excluded)"
+                        } else {
+                            "Library backup saved"
+                        }
+                    )
                 }
             }
         }
@@ -238,9 +260,9 @@ private fun FolioApp(container: FolioContainer) {
                     }
                     if (!json.isNullOrBlank()) {
                         val res = container.exportService.importLibraryBackupJson(json)
-                        res.onSuccess { count ->
+                        res.onSuccess {
                             folioViewModel.refreshStorageStats()
-                            folioViewModel.showMessage("Imported $count books from backup")
+                            folioViewModel.showMessage("Library backup imported")
                         }.onFailure {
                             folioViewModel.showMessage("Could not read backup file")
                         }
@@ -260,7 +282,7 @@ private fun FolioApp(container: FolioContainer) {
                         withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         }
-                        folioViewModel.showMessage("PDF exported successfully")
+                        folioViewModel.showMessage("PDF exported")
                     }
                 }
             }
@@ -278,7 +300,7 @@ private fun FolioApp(container: FolioContainer) {
                         withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(uri)?.use { it.write(html.toByteArray()) }
                         }
-                        folioViewModel.showMessage("HTML story exported")
+                        folioViewModel.showMessage("HTML exported")
                     }
                 }
             }
@@ -296,7 +318,7 @@ private fun FolioApp(container: FolioContainer) {
                         withContext(Dispatchers.IO) {
                             context.contentResolver.openOutputStream(uri)?.use { it.write(txt.toByteArray()) }
                         }
-                        folioViewModel.showMessage("TXT manuscript exported")
+                        folioViewModel.showMessage("TXT exported")
                     }
                 }
             }
@@ -436,6 +458,9 @@ private fun FolioApp(container: FolioContainer) {
                                     onOpenBookDetails = { bookId -> navController.navigate(FolioRoutes.bookDetails(bookId)) },
                                     onCreateNewBook = { navController.navigate(FolioRoutes.createBook(BookType.NOVEL)) },
                                     isSignedIn = preferences.authUser.isSignedIn,
+                                    signedInUid = preferences.authUser.uid,
+                                    syncingBookIds = syncingBookIds,
+                                    onSyncBook = { id -> folioViewModel.syncBook(id) },
                                     isLockEnabled = preferences.isLockEnabled,
                                     isPrivateUnlocked = isPrivateUnlocked,
                                     onVerifyPinToUnlock = { pin -> folioViewModel.unlockPrivateBooks(pin) },
@@ -491,6 +516,21 @@ private fun FolioApp(container: FolioContainer) {
                             }
 
                             composable(FolioRoutes.SETTINGS) {
+                                val currentUid = preferences.authUser.uid
+                                val unsyncedBooks = if (preferences.authUser.isSignedIn) {
+                                    booksWithStats.filter {
+                                        it.book.userId != currentUid || it.book.syncStatus != SyncStatus.SYNCED
+                                    }
+                                } else {
+                                    emptyList()
+                                }
+                                val unsyncedEntries = if (preferences.authUser.isSignedIn) {
+                                    writingEntries.filter {
+                                        it.userId != currentUid || it.syncStatus != SyncStatus.SYNCED
+                                    }
+                                } else {
+                                    emptyList()
+                                }
                                 SettingsScreen(
                                     preferences = preferences,
                                     storageStats = storageStats,
@@ -500,6 +540,11 @@ private fun FolioApp(container: FolioContainer) {
                                     authError = authError,
                                     onSignInWithGoogle = { folioViewModel.signInWithGoogle(context) },
                                     onSignOut = { folioViewModel.signOut() },
+                                    syncState = syncState,
+                                    onSyncNow = { folioViewModel.syncNow() },
+                                    unsyncedBooks = unsyncedBooks,
+                                    unsyncedEntries = unsyncedEntries,
+                                    onSyncSelected = { bIds, eIds -> folioViewModel.syncSelectedItems(bIds, eIds) },
                                     onEnableLockWithPin = { pin -> folioViewModel.enableLockWithPin(pin) },
                                     onDisableLockWithPin = { pin -> folioViewModel.disableLockWithPin(pin) },
                                     onChangeLockPin = { cur, next -> folioViewModel.changeLockPin(cur, next) },
@@ -510,7 +555,18 @@ private fun FolioApp(container: FolioContainer) {
                                     onSetLibrarySort = { folioViewModel.setDefaultLibrarySort(it) },
                                     onSetLibraryViewMode = { folioViewModel.setLibraryViewMode(it) },
                                     onOpenBookmarks = { navController.navigate(FolioRoutes.BOOKMARKS) },
-                                    onExportBackupJson = { exportBackupLauncher.launch("akhor_library_backup.json") },
+                                    onExportBackupJson = {
+                                        val hasLocked = booksWithStats.any { it.book.isLocked }
+                                        val needsPinForBackup = hasLocked &&
+                                            preferences.authUser.isSignedIn &&
+                                            preferences.isLockEnabled &&
+                                            !isPrivateUnlocked
+                                        if (needsPinForBackup) {
+                                            showBackupPinPrompt = true
+                                        } else {
+                                            exportBackupLauncher.launch("akhor_library_backup.json")
+                                        }
+                                    },
                                     onImportBackupJson = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                                     onRestoreSampleBooks = { folioViewModel.restoreSampleLibrary() },
                                     onClearAllData = { folioViewModel.clearAllLibraryData() },
@@ -684,6 +740,15 @@ private fun FolioApp(container: FolioContainer) {
                                         }
                                     },
                                     isSignedIn = preferences.authUser.isSignedIn,
+                                    signedInUid = preferences.authUser.uid,
+                                    isBookSyncing = bookId in syncingBookIds,
+                                    onSyncBook = {
+                                        folioViewModel.syncBook(bookId) { newId ->
+                                            navController.navigate(FolioRoutes.bookDetails(newId)) {
+                                                popUpTo(FolioRoutes.bookDetails(bookId)) { inclusive = true }
+                                            }
+                                        }
+                                    },
                                     isLockEnabled = preferences.isLockEnabled,
                                     isPrivateUnlocked = isPrivateUnlocked,
                                     onSetBookLocked = { id, locked -> folioViewModel.setBookLocked(id, locked) },
@@ -704,23 +769,34 @@ private fun FolioApp(container: FolioContainer) {
                             ) { backStackEntry ->
                                 val bookId = backStackEntry.arguments?.getString("bookId").orEmpty()
                                 val chapterId = backStackEntry.arguments?.getString("chapterId").orEmpty()
-                                val editorVm: EditorViewModel = viewModel(
-                                    viewModelStoreOwner = backStackEntry,
-                                    factory = EditorViewModel.factory(container),
-                                )
-                                LaunchedEffect(bookId, chapterId) {
-                                    editorVm.loadChapter(bookId, chapterId)
+                                val targetBook = booksWithStats.find { it.book.id == bookId }?.book
+                                val isBlocked = targetBook != null && targetBook.isLocked &&
+                                    (!preferences.authUser.isSignedIn || (preferences.isLockEnabled && !isPrivateUnlocked))
+                                if (isBlocked) {
+                                    LockedBookRouteGuard(
+                                        isSignedIn = preferences.authUser.isSignedIn,
+                                        onNavigateBack = { navController.popBackStack() },
+                                        onVerifyPinToUnlock = { pin -> folioViewModel.unlockPrivateBooks(pin) },
+                                    )
+                                } else {
+                                    val editorVm: EditorViewModel = viewModel(
+                                        viewModelStoreOwner = backStackEntry,
+                                        factory = EditorViewModel.factory(container),
+                                    )
+                                    LaunchedEffect(bookId, chapterId) {
+                                        editorVm.loadChapter(bookId, chapterId)
+                                    }
+                                    WritingEditorScreen(
+                                        editorViewModel = editorVm,
+                                        mediaManager = container.mediaManager,
+                                        defaultFontKey = preferences.readingPreferences.fontFamily.fontKey,
+                                        defaultLineSpacingSp = preferences.readingPreferences.lineSpacingSp,
+                                        galleryImages = galleryImages,
+                                        onSaveGalleryImage = { bmp, label -> folioViewModel.saveGalleryImage(bmp, label) },
+                                        onNavigateBack = { navController.popBackStack() },
+                                        onOpenReader = { bId, chId -> navController.navigate(FolioRoutes.reader(bId, chId)) },
+                                    )
                                 }
-                                WritingEditorScreen(
-                                    editorViewModel = editorVm,
-                                    mediaManager = container.mediaManager,
-                                    defaultFontKey = preferences.readingPreferences.fontFamily.fontKey,
-                                    defaultLineSpacingSp = preferences.readingPreferences.lineSpacingSp,
-                                    galleryImages = galleryImages,
-                                    onSaveGalleryImage = { bmp, label -> folioViewModel.saveGalleryImage(bmp, label) },
-                                    onNavigateBack = { navController.popBackStack() },
-                                    onOpenReader = { bId, chId -> navController.navigate(FolioRoutes.reader(bId, chId)) },
-                                )
                             }
 
                             composable(
@@ -760,9 +836,18 @@ private fun FolioApp(container: FolioContainer) {
                                 val bookId = backStackEntry.arguments?.getString("bookId").orEmpty()
                                 val chapterId = backStackEntry.arguments?.getString("chapterId")?.ifBlank { null }
                                 val bookWithStats = booksWithStats.find { it.book.id == bookId }
-                                val bookBookmarks = bookmarks.filter { it.bookId == bookId }
+                                val isBlocked = bookWithStats != null && bookWithStats.book.isLocked &&
+                                    (!preferences.authUser.isSignedIn || (preferences.isLockEnabled && !isPrivateUnlocked))
+                                if (isBlocked) {
+                                    LockedBookRouteGuard(
+                                        isSignedIn = preferences.authUser.isSignedIn,
+                                        onNavigateBack = { navController.popBackStack() },
+                                        onVerifyPinToUnlock = { pin -> folioViewModel.unlockPrivateBooks(pin) },
+                                    )
+                                } else {
+                                    val bookBookmarks = bookmarks.filter { it.bookId == bookId }
 
-                                ReadingModeScreen(
+                                    ReadingModeScreen(
                                     bookWithStats = bookWithStats,
                                     initialChapterId = chapterId,
                                     readingPrefs = preferences.readingPreferences,
@@ -784,12 +869,25 @@ private fun FolioApp(container: FolioContainer) {
                                             )
                                         }
                                     },
-                                    onNavigateBack = { navController.popBackStack() },
-                                    onOpenEditor = { bId, chId ->
-                                        navController.navigate(FolioRoutes.editorChapter(bId, chId))
-                                    },
-                                )
+                                        onNavigateBack = { navController.popBackStack() },
+                                        onOpenEditor = { bId, chId ->
+                                            navController.navigate(FolioRoutes.editorChapter(bId, chId))
+                                        },
+                                    )
+                                }
                             }
+                        }
+
+                        if (showBackupPinPrompt) {
+                            VerifyPinUnlockDialog(
+                                title = "Unlock Private Books for Backup",
+                                subtitle = "Enter your PIN to include locked Private books in the backup.",
+                                onDismiss = { showBackupPinPrompt = false },
+                                onVerifyPin = { pin -> folioViewModel.unlockPrivateBooks(pin) },
+                                onUnlocked = {
+                                    exportBackupLauncher.launch("akhor_library_backup.json")
+                                },
+                            )
                         }
                     }
 
@@ -807,6 +905,88 @@ private fun FolioApp(container: FolioContainer) {
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LockedBookRouteGuard(
+    isSignedIn: Boolean,
+    onNavigateBack: () -> Unit,
+    onVerifyPinToUnlock: suspend (String) -> Boolean,
+) {
+    val colors = AkhorTheme.colors
+    var showVerifyPinDialog by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Private Book") },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
+                    }
+                },
+            )
+        },
+        containerColor = colors.background,
+    ) { pad ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.softSurface,
+                    modifier = Modifier.size(64.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = if (!isSignedIn) "Sign in to open this Private book" else "Private Book Locked",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = if (!isSignedIn) {
+                        "Lock features are exclusive to signed-in Google accounts. Sign in via Settings."
+                    } else {
+                        "Enter your PIN to read or edit this Private book."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary,
+                    textAlign = TextAlign.Center,
+                )
+                if (isSignedIn) {
+                    PrimaryButton(
+                        text = "Unlock with PIN",
+                        onClick = { showVerifyPinDialog = true },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showVerifyPinDialog) {
+        VerifyPinUnlockDialog(
+            onDismiss = { showVerifyPinDialog = false },
+            onVerifyPin = onVerifyPinToUnlock,
+        )
     }
 }
 

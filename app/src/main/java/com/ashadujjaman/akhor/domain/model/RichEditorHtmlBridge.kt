@@ -76,7 +76,7 @@ object RichEditorHtmlBridge {
                     appendAlignStyleAttr(sb, b.alignment)
                     sb.append('>')
                     val inner = renderInlineHtml(b.text, b.spans)
-                    if (inner.isEmpty()) sb.append("<br>") else sb.append("<i>").append(inner).append("</i>")
+                    if (inner.isEmpty()) sb.append("<br>") else sb.append(inner)
                     sb.append("</blockquote>")
                     idx++
                 }
@@ -105,7 +105,14 @@ object RichEditorHtmlBridge {
             )
         }
 
-        val parsed = mutableListOf<RichBlock>()
+        data class RawParsedBlock(
+            val type: BlockType,
+            val text: String,
+            val spans: List<TextSpanStyle>,
+            val alignment: BlockAlignment,
+        )
+
+        val rawParsed = mutableListOf<RawParsedBlock>()
         var listStackType: BlockType? = null
 
         var activeBlockType: BlockType? = null
@@ -185,22 +192,18 @@ object RichEditorHtmlBridge {
             } else {
                 type
             }
-            val blockIdx = parsed.size
-            val prev = previousBlocks.getOrNull(blockIdx)
             val mergedSpans = RichContentUtils.adjustSpansForTextEdit(
                 oldText = txt,
                 newText = txt,
                 oldSpans = rawSpans.toList(),
                 activeStyle = ActiveInlineStyle(),
             )
-            parsed.add(
-                RichBlock(
-                    id = prev?.id ?: java.util.UUID.randomUUID().toString(),
+            rawParsed.add(
+                RawParsedBlock(
                     type = resolvedType,
                     text = txt,
                     spans = mergedSpans,
                     alignment = activeAlign,
-                    fontFamilyKey = prev?.fontFamilyKey,
                 )
             )
             textBuf.clear()
@@ -335,11 +338,105 @@ object RichEditorHtmlBridge {
         }
         flushActiveBlock()
 
-        return if (parsed.isEmpty()) {
-            listOf(previousBlocks.firstOrNull()?.copy(text = "", spans = emptyList()) ?: RichBlock.emptyParagraph())
-        } else {
-            parsed
+        if (rawParsed.isEmpty()) {
+            return listOf(previousBlocks.firstOrNull()?.copy(text = "", spans = emptyList()) ?: RichBlock.emptyParagraph())
         }
+
+        val prevTextBlocks = previousBlocks.filter { it.type.isTextBlock }
+        val matchedPrev = alignWithPreviousBlocks(
+            rawTexts = rawParsed.map { it.text },
+            previousBlocks = prevTextBlocks,
+        )
+
+        return rawParsed.mapIndexed { idx, raw ->
+            val prev = matchedPrev[idx]
+            // RichTextState does not retain <blockquote> wrappers across toHtml(); preserve BLOCKQUOTE
+            // metadata when an existing quote block comes back as a plain <p>.
+            val finalType = if (raw.type == BlockType.PARAGRAPH && prev?.type == BlockType.BLOCKQUOTE) {
+                BlockType.BLOCKQUOTE
+            } else {
+                raw.type
+            }
+            RichBlock(
+                id = prev?.id ?: java.util.UUID.randomUUID().toString(),
+                type = finalType,
+                text = raw.text,
+                spans = raw.spans,
+                alignment = raw.alignment,
+                fontFamilyKey = prev?.fontFamilyKey,
+            )
+        }
+    }
+
+    private fun alignWithPreviousBlocks(
+        rawTexts: List<String>,
+        previousBlocks: List<RichBlock>,
+    ): List<RichBlock?> {
+        val m = rawTexts.size
+        val n = previousBlocks.size
+        if (n == 0) return List(m) { null }
+        if (m == n) return previousBlocks.toList()
+
+        val result = MutableList<RichBlock?>(m) { null }
+        var prefix = 0
+        while (prefix < m && prefix < n && rawTexts[prefix] == previousBlocks[prefix].text) {
+            result[prefix] = previousBlocks[prefix]
+            prefix++
+        }
+
+        var suffix = 0
+        while (
+            suffix < (m - prefix) &&
+            suffix < (n - prefix) &&
+            rawTexts[m - 1 - suffix] == previousBlocks[n - 1 - suffix].text
+        ) {
+            result[m - 1 - suffix] = previousBlocks[n - 1 - suffix]
+            suffix++
+        }
+
+        val midRawIndices = (prefix until (m - suffix)).toList()
+        val midPrevIndices = (prefix until (n - suffix)).toMutableList()
+        if (midRawIndices.isNotEmpty() && midPrevIndices.isNotEmpty()) {
+            if (midRawIndices.size == 1 && midPrevIndices.size == 1) {
+                result[midRawIndices.first()] = previousBlocks[midPrevIndices.first()]
+            } else {
+                for (rIdx in midRawIndices) {
+                    val rTxt = rawTexts[rIdx]
+                    val exactPos = midPrevIndices.indexOfFirst { previousBlocks[it].text == rTxt }
+                    if (exactPos >= 0) {
+                        val pIdx = midPrevIndices.removeAt(exactPos)
+                        result[rIdx] = previousBlocks[pIdx]
+                        continue
+                    }
+                    // Pick best prefix/similarity match (e.g. a split line retaining its first half)
+                    var bestPos = -1
+                    var bestScore = 0.0
+                    for ((pos, pIdx) in midPrevIndices.withIndex()) {
+                        val score = sharedEdgeRatio(rTxt, previousBlocks[pIdx].text)
+                        if (score >= 0.35 && score > bestScore) {
+                            bestScore = score
+                            bestPos = pos
+                        }
+                    }
+                    if (bestPos >= 0) {
+                        val pIdx = midPrevIndices.removeAt(bestPos)
+                        result[rIdx] = previousBlocks[pIdx]
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun sharedEdgeRatio(a: String, b: String): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val minLen = minOf(a.length, b.length)
+        var pref = 0
+        while (pref < minLen && a[pref] == b[pref]) pref++
+        var suf = 0
+        while (suf < (minLen - pref) && a[a.length - 1 - suf] == b[b.length - 1 - suf]) suf++
+        val maxLen = maxOf(a.length, b.length)
+        return (pref + suf).toDouble() / maxLen.toDouble()
     }
 
     private fun appendAlignStyleAttr(sb: StringBuilder, alignment: BlockAlignment) {

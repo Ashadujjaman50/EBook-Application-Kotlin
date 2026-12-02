@@ -58,10 +58,10 @@ interface WritingEntryRepository {
 interface ImageRepository {
     fun observeAllImages(): Flow<List<ImageAsset>>
     fun observeGalleryImages(): Flow<List<ImageAsset>>
-    suspend fun importFromUri(sourceUri: Uri, bookId: String?, chapterId: String?): ImageAsset?
-    suspend fun saveGalleryBitmap(bitmap: Bitmap, displayName: String? = null): ImageAsset?
+    suspend fun importFromUri(sourceUri: Uri, bookId: String?, chapterId: String?, userId: String = "local_user"): ImageAsset?
+    suspend fun saveGalleryBitmap(bitmap: Bitmap, displayName: String? = null, userId: String = "local_user"): ImageAsset?
     suspend fun updateGalleryBitmap(assetId: String, bitmap: Bitmap, displayName: String? = null): ImageAsset?
-    suspend fun registerExistingFile(filePath: String, bookId: String?, chapterId: String?): ImageAsset?
+    suspend fun registerExistingFile(filePath: String, bookId: String?, chapterId: String?, userId: String = "local_user"): ImageAsset?
     suspend fun deleteImageAsset(assetId: String)
     suspend fun calculateStorageUsage(): StorageUsageStats
 }
@@ -77,7 +77,7 @@ interface BookmarkRepository {
 interface SettingsRepository {
     val preferencesFlow: Flow<AppPreferences>
     suspend fun setAppThemeMode(mode: AppThemeMode)
-    suspend fun updateReadingPreferences(prefs: ReadingPreferences)
+    suspend fun updateReadingPreferences(prefs: ReadingPreferences, preserveTimestamp: Boolean = false)
     suspend fun setDefaultLibrarySort(sort: LibrarySortOption)
     suspend fun setLibraryViewMode(mode: LibraryViewMode)
     suspend fun setLastRead(bookId: String, chapterId: String)
@@ -91,6 +91,8 @@ interface SettingsRepository {
     suspend fun changeLockPin(currentPin: String, newPin: String): Boolean
     suspend fun isSampleSeeded(): Boolean
     suspend fun setSampleSeeded(seeded: Boolean)
+    suspend fun getLastSyncServerTime(uid: String): Long
+    suspend fun setLastSyncServerTime(uid: String, serverTime: Long)
 }
 
 sealed class GoogleSignInResult {
@@ -104,6 +106,7 @@ interface AuthRepository {
     suspend fun signInWithGoogle(activityContext: Context): GoogleSignInResult
     suspend fun signOut()
     fun currentSignedInUser(): AuthUser?
+    suspend fun getIdToken(forceRefresh: Boolean = false): String?
 }
 
 interface SearchService {
@@ -111,7 +114,7 @@ interface SearchService {
 }
 
 interface LibraryExportService {
-    suspend fun exportLibraryBackupJson(): String
+    suspend fun exportLibraryBackupJson(includeLocked: Boolean = true): String
     suspend fun importLibraryBackupJson(json: String): Result<Int>
     suspend fun exportBookAsHtml(bookId: String): String?
     suspend fun exportBookAsText(bookId: String): String?

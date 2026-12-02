@@ -32,13 +32,16 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -74,10 +77,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ashadujjaman.akhor.R
 import com.ashadujjaman.akhor.domain.model.AuthUser
+import com.ashadujjaman.akhor.domain.model.Book
 import com.ashadujjaman.akhor.domain.model.BookStatus
 import com.ashadujjaman.akhor.domain.model.BookWithStats
 import com.ashadujjaman.akhor.domain.model.Chapter
 import com.ashadujjaman.akhor.domain.model.RichContentUtils
+import com.ashadujjaman.akhor.domain.model.SyncStatus
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 import com.ashadujjaman.akhor.ui.theme.containsBengaliScript
@@ -368,6 +373,7 @@ fun PrimaryButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
 ) {
     val colors = AkhorTheme.colors
     Button(
@@ -378,17 +384,19 @@ fun PrimaryButton(
             containerColor = colors.primary,
             contentColor = colors.primaryForeground,
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+        contentPadding = contentPadding,
         modifier = modifier,
     ) {
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = text,
             fontFamily = resolveUiFontFamily(text.containsBengaliScript()),
             style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -400,6 +408,7 @@ fun SecondaryButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
 ) {
     val colors = AkhorTheme.colors
     OutlinedButton(
@@ -411,17 +420,19 @@ fun SecondaryButton(
             containerColor = colors.softSurface.copy(alpha = 0.55f),
             contentColor = colors.primary,
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = contentPadding,
         modifier = modifier,
     ) {
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = text,
             fontFamily = resolveUiFontFamily(text.containsBengaliScript()),
             style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -644,12 +655,111 @@ fun ContinueReadingCard(
     }
 }
 
+enum class BookCloudSyncState {
+    HIDDEN,
+    SYNC_NEEDED,
+    SYNCING,
+    SYNCED,
+}
+
+fun resolveBookCloudSyncState(
+    book: Book,
+    isSignedIn: Boolean,
+    signedInUid: String?,
+    isBookSyncing: Boolean,
+): BookCloudSyncState {
+    if (!isSignedIn || signedInUid.isNullOrBlank() || signedInUid == "local_user") {
+        return BookCloudSyncState.HIDDEN
+    }
+    if (isBookSyncing) return BookCloudSyncState.SYNCING
+    val belongsToSignedInUser = book.userId == signedInUid
+    return if (belongsToSignedInUser && book.syncStatus == SyncStatus.SYNCED) {
+        BookCloudSyncState.SYNCED
+    } else {
+        BookCloudSyncState.SYNC_NEEDED
+    }
+}
+
+@Composable
+fun BookCloudSyncBadge(
+    state: BookCloudSyncState,
+    onSyncClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    cornerRadius: Dp = 14.dp,
+    testTag: String? = null,
+) {
+    if (state == BookCloudSyncState.HIDDEN) return
+    val colors = AkhorTheme.colors
+    val shape = RoundedCornerShape(cornerRadius)
+    val bgColor = when (state) {
+        BookCloudSyncState.SYNCED -> colors.successSoft.copy(alpha = 0.96f)
+        BookCloudSyncState.SYNC_NEEDED,
+        BookCloudSyncState.SYNCING -> colors.surface.copy(alpha = 0.95f)
+        BookCloudSyncState.HIDDEN -> Color.Transparent
+    }
+    val borderColor = when (state) {
+        BookCloudSyncState.SYNCED -> colors.success.copy(alpha = 0.45f)
+        BookCloudSyncState.SYNC_NEEDED -> colors.primary.copy(alpha = 0.35f)
+        else -> colors.border
+    }
+
+    Surface(
+        shape = shape,
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .then(
+                if (state == BookCloudSyncState.SYNC_NEEDED && onSyncClick != null) {
+                    Modifier.clickable { onSyncClick() }
+                } else {
+                    Modifier
+                }
+            )
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when (state) {
+                BookCloudSyncState.SYNCING -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(size * 0.52f),
+                        strokeWidth = 2.dp,
+                        color = colors.primary,
+                    )
+                }
+                BookCloudSyncState.SYNCED -> {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDone,
+                        contentDescription = "Synced to cloud",
+                        tint = colors.success,
+                        modifier = Modifier.size(size * 0.56f),
+                    )
+                }
+                BookCloudSyncState.SYNC_NEEDED -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = "Sync book to cloud",
+                        tint = colors.primary,
+                        modifier = Modifier.size(size * 0.56f),
+                    )
+                }
+                BookCloudSyncState.HIDDEN -> Unit
+            }
+        }
+    }
+}
+
 @Composable
 fun BookCardGrid(
     bookWithStats: BookWithStats,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badgeText: String? = bookWithStats.book.genre.label,
+    cloudSyncState: BookCloudSyncState = BookCloudSyncState.HIDDEN,
+    onSyncClick: (() -> Unit)? = null,
     testTag: String? = null,
 ) {
     val colors = AkhorTheme.colors
@@ -670,17 +780,29 @@ fun BookCardGrid(
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
         Column(modifier = Modifier.padding(11.dp)) {
-            BookCoverView(
-                title = book.title,
-                subtitle = book.subtitle,
-                authorName = book.authorName,
-                coverTemplate = book.coverTemplate,
-                coverColorHex = book.coverColorHex,
-                coverImageUri = book.coverImageUri,
-                compact = true,
-                badgeText = badgeText,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                BookCoverView(
+                    title = book.title,
+                    subtitle = book.subtitle,
+                    authorName = book.authorName,
+                    coverTemplate = book.coverTemplate,
+                    coverColorHex = book.coverColorHex,
+                    coverImageUri = book.coverImageUri,
+                    compact = true,
+                    badgeText = badgeText,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                BookCloudSyncBadge(
+                    state = cloudSyncState,
+                    onSyncClick = onSyncClick,
+                    size = 28.dp,
+                    cornerRadius = 14.dp,
+                    testTag = "library_book_sync_${book.id}",
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp),
+                )
+            }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = book.title,
@@ -719,6 +841,8 @@ fun BookCardList(
     bookWithStats: BookWithStats,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    cloudSyncState: BookCloudSyncState = BookCloudSyncState.HIDDEN,
+    onSyncClick: (() -> Unit)? = null,
     testTag: String? = null,
 ) {
     val colors = AkhorTheme.colors
@@ -767,24 +891,36 @@ fun BookCardList(
                         fontWeight = FontWeight.SemiBold,
                         color = colors.secondary,
                     )
-                    Surface(
-                        color = when (book.status) {
-                            BookStatus.COMPLETED -> colors.successSoft
-                            BookStatus.IN_PROGRESS -> colors.softSurface
-                            else -> colors.creamNeutral
-                        },
-                        shape = RoundedCornerShape(20.dp),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = book.status.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when (book.status) {
-                                BookStatus.COMPLETED -> colors.success
-                                BookStatus.IN_PROGRESS -> colors.primary
-                                else -> colors.textSecondary
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        BookCloudSyncBadge(
+                            state = cloudSyncState,
+                            onSyncClick = onSyncClick,
+                            size = 24.dp,
+                            cornerRadius = 12.dp,
+                            testTag = "library_book_sync_${book.id}",
                         )
+                        Surface(
+                            color = when (book.status) {
+                                BookStatus.COMPLETED -> colors.successSoft
+                                BookStatus.IN_PROGRESS -> colors.softSurface
+                                else -> colors.creamNeutral
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                        ) {
+                            Text(
+                                text = book.status.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (book.status) {
+                                    BookStatus.COMPLETED -> colors.success
+                                    BookStatus.IN_PROGRESS -> colors.primary
+                                    else -> colors.textSecondary
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -1049,6 +1185,7 @@ fun AkhorDialog(
     onConfirm: () -> Unit,
     dismissText: String = "Cancel",
     isDestructive: Boolean = false,
+    confirmEnabled: Boolean = true,
     confirmTag: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -1062,6 +1199,7 @@ fun AkhorDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                enabled = confirmEnabled,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isDestructive) colors.error else colors.primary,

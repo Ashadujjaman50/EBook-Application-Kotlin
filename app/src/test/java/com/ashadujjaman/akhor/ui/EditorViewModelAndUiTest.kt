@@ -1,10 +1,13 @@
 package com.ashadujjaman.akhor.ui
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +35,7 @@ import com.ashadujjaman.akhor.domain.model.ReadingPreferences
 import com.ashadujjaman.akhor.domain.model.ReadingTheme
 import com.ashadujjaman.akhor.domain.model.RichBlock
 import com.ashadujjaman.akhor.domain.model.StorageUsageStats
+import com.ashadujjaman.akhor.domain.model.SyncStatus
 import com.ashadujjaman.akhor.domain.model.TextSpanStyle
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.domain.model.WritingStats
@@ -404,7 +408,61 @@ class EditorViewModelAndUiTest {
         composeRule.onNodeWithText("Ashadujjaman").assertIsDisplayed()
         composeRule.onNodeWithText("Signed in with Google").assertIsDisplayed()
         composeRule.onNodeWithTag("settings_sign_out_button").performClick()
+        assertTrue(!signOutClicked)
+        composeRule.onNodeWithText("Sign out of Google?").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_confirm_sign_out_button").performClick()
         assertTrue(signOutClicked)
+    }
+
+    @Test
+    fun `SettingsScreen Sync Now opens checklist dialog for unsynced books and scene notes`() {
+        var syncedBooks = emptySet<String>()
+        var syncedEntries = emptySet<String>()
+        var fallbackSyncCalled = false
+
+        val book1 = BookWithStats(Book(id = "u_b1", userId = "local_user", title = "Guest Novel"), 1, 100)
+        val note1 = WritingEntry(id = "u_n1", userId = "local_user", title = "Scene Idea 1")
+        val note2 = WritingEntry(id = "u_n2", userId = "local_user", title = "Scene Idea 2")
+
+        composeRule.setContent {
+            AkhorTheme {
+                SettingsScreen(
+                    preferences = AppPreferences(
+                        authUser = AuthUser(uid = "uid_1", displayName = "Ashad", isSignedIn = true),
+                    ),
+                    storageStats = StorageUsageStats(),
+                    bookmarksCount = 0,
+                    unsyncedBooks = listOf(book1),
+                    unsyncedEntries = listOf(note1, note2),
+                    onSyncNow = { fallbackSyncCalled = true },
+                    onSyncSelected = { bIds, eIds ->
+                        syncedBooks = bIds
+                        syncedEntries = eIds
+                    },
+                    onRefreshStorage = {},
+                    onSetAuthorName = {},
+                    onSetAppThemeMode = {},
+                    onUpdateReadingPrefs = {},
+                    onSetLibrarySort = {},
+                    onSetLibraryViewMode = {},
+                    onOpenBookmarks = {},
+                    onExportBackupJson = {},
+                    onImportBackupJson = {},
+                    onRestoreSampleBooks = {},
+                    onClearAllData = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("settings_sync_now_button").performClick()
+        composeRule.onNodeWithText("Sync to Cloud").assertIsDisplayed()
+        // Uncheck Scene Idea 2, keep Guest Novel & Scene Idea 1 checked
+        composeRule.onNodeWithTag("sync_select_entry_u_n2").performClick()
+        composeRule.onNodeWithTag("settings_sync_dialog_confirm").performClick()
+
+        assertTrue(!fallbackSyncCalled)
+        assertEquals(setOf("u_b1"), syncedBooks)
+        assertEquals(setOf("u_n1"), syncedEntries)
     }
 
     @Test
@@ -746,6 +804,32 @@ class EditorViewModelAndUiTest {
         assertEquals("Hello", selectedWord)
         assertEquals(0, sel.min)
         assertEquals("Hello".length, sel.max)
+
+        // Both Start & End selection point handles + quick selection menu render visibly
+        // Paste stays hidden when clipboard is empty
+        composeRule.onNodeWithTag("editor_selection_start_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_selection_end_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_selection_menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Paste").assertDoesNotExist()
+
+        // Tapping Select All selects the entire block, keeps menu open with ONLY Copy and Cut,
+        // and touching elsewhere closes the menu cleanly
+        composeRule.onNodeWithText("Select All").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, vm.uiState.value.activeSectionSelection.min)
+        assertEquals(txt.length, vm.uiState.value.activeSectionSelection.max)
+        composeRule.onNodeWithTag("editor_selection_menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy").assertIsDisplayed()
+        composeRule.onNodeWithText("Cut").assertIsDisplayed()
+        composeRule.onNodeWithText("Paste").assertDoesNotExist()
+        composeRule.onNodeWithText("Select All").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_selection_start_handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor_selection_end_handle").assertIsDisplayed()
+
+        // Touching elsewhere on the editor screen closes the floating menu
+        composeRule.onNodeWithTag("editor_chapter_title_input").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_selection_menu").assertDoesNotExist()
     }
 
     @Test
@@ -845,5 +929,380 @@ class EditorViewModelAndUiTest {
         composeRule.onNodeWithText("Compact (21 sp)").performScrollTo().performClick()
         assertEquals(21f, latestPrefs.lineSpacingSp, 0.01f)
         assertEquals(com.ashadujjaman.akhor.domain.model.LineHeightOption.COMPACT, latestPrefs.lineHeight)
+    }
+
+    @Test
+    fun `CoverDesignerSheet encodes and applies custom Title Text Color alongside Cover Palette`() {
+        assertEquals("#596B58", com.ashadujjaman.akhor.ui.theme.encodeCoverColorHex("#596B58", "#FFFDF9"))
+        assertEquals("#596B58|#F4D58D", com.ashadujjaman.akhor.ui.theme.encodeCoverColorHex("#596B58", "#F4D58D"))
+        assertEquals("#596B58", com.ashadujjaman.akhor.ui.theme.extractCoverBgHex("#596B58|#F4D58D"))
+        assertEquals("#F4D58D", com.ashadujjaman.akhor.ui.theme.extractCoverTitleHex("#596B58|#F4D58D"))
+
+        var appliedColorHex: String? = null
+        composeRule.setContent {
+            AkhorTheme {
+                com.ashadujjaman.akhor.ui.components.CoverDesignerSheet(
+                    title = "Cover Photo Story",
+                    subtitle = "",
+                    authorName = "Hanif",
+                    initialTemplate = com.ashadujjaman.akhor.domain.model.CoverTemplate.CLASSIC_SPINE,
+                    initialColorHex = "#596B58",
+                    initialImageUri = null,
+                    onPickImageUri = { _, _ -> },
+                    onDismiss = {},
+                    onApply = { _, colorHex, _ -> appliedColorHex = colorHex },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("folder_card_default").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("folder_card_upload").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("cover_title_color_#F4D58D").performScrollTo().performClick()
+        composeRule.onNodeWithTag("cover_apply_button").performScrollTo().performClick()
+
+        assertEquals("#596B58|#F4D58D", appliedColorHex)
+    }
+
+    @Test
+    fun `WritingEditorScreen moves cursor accurately when tapping lower lines`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = com.ashadujjaman.akhor.data.FolioContainer(context)
+        val blocks = listOf(
+            RichBlock(id = "wrap_blk_1", type = com.ashadujjaman.akhor.domain.model.BlockType.PARAGRAPH, text = "First visible line"),
+            RichBlock(id = "wrap_blk_2", type = com.ashadujjaman.akhor.domain.model.BlockType.PARAGRAPH, text = "Second visible line"),
+            RichBlock(id = "wrap_blk_3", type = com.ashadujjaman.akhor.domain.model.BlockType.PARAGRAPH, text = "Third visible line"),
+        )
+        kotlinx.coroutines.runBlocking {
+            container.bookRepository.upsertBook(Book(id = "wrap_b1", title = "Wrap Book"))
+            container.chapterRepository.upsertChapter(
+                Chapter(
+                    id = "wrap_c1",
+                    bookId = "wrap_b1",
+                    title = "Chapter 1",
+                    chapterNumber = 1,
+                    blocks = blocks,
+                )
+            )
+        }
+        val vm = com.ashadujjaman.akhor.ui.viewmodel.EditorViewModel(container)
+        vm.loadChapter("wrap_b1", "wrap_c1")
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (vm.uiState.value.isLoading && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+
+        composeRule.setContent {
+            AkhorTheme {
+                com.ashadujjaman.akhor.ui.screens.WritingEditorScreen(
+                    editorViewModel = vm,
+                    mediaManager = container.mediaManager,
+                    defaultFontKey = "SYSTEM",
+                    galleryImages = emptyList(),
+                    onNavigateBack = {},
+                    onOpenReader = null,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        val node = composeRule.onNodeWithTag("editor_text_block_wrap_blk_1")
+        node.performClick()
+        composeRule.waitForIdle()
+
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val layout = layouts.first()
+        assertTrue(
+            "Expected multi-line layout (lines=${layout.lineCount})",
+            layout.lineCount >= 3,
+        )
+
+        val line1MidY = (layout.getLineTop(0) + layout.getLineBottom(0)) / 2f
+        val line2MidY = (layout.getLineTop(1) + layout.getLineBottom(1)) / 2f
+        val line3MidY = (layout.getLineTop(2) + layout.getLineBottom(2)) / 2f
+        val tapX = 6f
+
+        // Tap line 1 first
+        composeRule.mainClock.advanceTimeBy(600L)
+        node.performTouchInput { click(androidx.compose.ui.geometry.Offset(tapX, line1MidY)) }
+        composeRule.waitForIdle()
+        val selLine1 = vm.uiState.value.activeSectionSelection.min
+        val line2Start = layout.getLineStart(1)
+        val line3Start = layout.getLineStart(2)
+        assertTrue("Expected line 1 tap offset < $line2Start, got $selLine1", selLine1 < line2Start)
+
+        // Tap line 2 — cursor MUST move onto line 2
+        composeRule.mainClock.advanceTimeBy(600L)
+        node.performTouchInput { click(androidx.compose.ui.geometry.Offset(tapX, line2MidY)) }
+        composeRule.waitForIdle()
+        val selLine2 = vm.uiState.value.activeSectionSelection.min
+        assertTrue("Expected line 2 tap offset in [$line2Start, $line3Start), got $selLine2", selLine2 in line2Start until line3Start)
+
+        // Tap line 3 — cursor MUST move onto line 3
+        composeRule.mainClock.advanceTimeBy(600L)
+        node.performTouchInput { click(androidx.compose.ui.geometry.Offset(tapX, line3MidY)) }
+        composeRule.waitForIdle()
+        val selLine3 = vm.uiState.value.activeSectionSelection.min
+        assertTrue("Expected line 3 tap offset >= $line3Start, got $selLine3", selLine3 >= line3Start)
+    }
+
+    @Test
+    fun `WritingEditorScreen hides platform toolbar shows Paste when clipboard has text and closes menu on action`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = com.ashadujjaman.akhor.data.FolioContainer(context)
+        val book = Book(id = "ed_clip_b", title = "Clip Book")
+        val chapter = Chapter(
+            id = "ed_clip_ch",
+            bookId = "ed_clip_b",
+            title = "Chapter 1",
+            chapterNumber = 1,
+            blocks = listOf(
+                RichBlock(
+                    id = "clip_blk1",
+                    type = com.ashadujjaman.akhor.domain.model.BlockType.PARAGRAPH,
+                    text = "Hello world today",
+                ),
+            ),
+        )
+        kotlinx.coroutines.runBlocking {
+            container.bookRepository.upsertBook(book)
+            container.chapterRepository.upsertChapter(chapter)
+        }
+        val vm = com.ashadujjaman.akhor.ui.viewmodel.EditorViewModel(container)
+        vm.loadChapter("ed_clip_b", "ed_clip_ch")
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (vm.uiState.value.isLoading && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+
+        var platformShowMenuCalls = 0
+        val trackingPlatformToolbar = object : androidx.compose.ui.platform.TextToolbar {
+            override var status = androidx.compose.ui.platform.TextToolbarStatus.Hidden
+            override fun showMenu(
+                rect: androidx.compose.ui.geometry.Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?,
+            ) {
+                platformShowMenuCalls++
+                status = androidx.compose.ui.platform.TextToolbarStatus.Shown
+            }
+
+            override fun hide() {
+                status = androidx.compose.ui.platform.TextToolbarStatus.Hidden
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        val fakeClipboard = object : androidx.compose.ui.platform.ClipboardManager {
+            private var stored: androidx.compose.ui.text.AnnotatedString? = null
+
+            override fun getText(): androidx.compose.ui.text.AnnotatedString? = stored
+
+            override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
+                stored = annotatedString
+            }
+        }
+
+        composeRule.setContent {
+            AkhorTheme {
+                @Suppress("DEPRECATION")
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalTextToolbar provides trackingPlatformToolbar,
+                    androidx.compose.ui.platform.LocalClipboardManager provides fakeClipboard,
+                ) {
+                    com.ashadujjaman.akhor.ui.screens.WritingEditorScreen(
+                        editorViewModel = vm,
+                        mediaManager = container.mediaManager,
+                        defaultFontKey = "LORA_SERIF",
+                        galleryImages = emptyList(),
+                        onNavigateBack = {},
+                        onOpenReader = null,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // 1. Empty clipboard: Double tap "Hello" -> custom menu opens without Paste; platform toolbar suppressed
+        composeRule.onNodeWithTag("editor_text_block_clip_blk1").performTouchInput {
+            doubleClick(androidx.compose.ui.geometry.Offset(6f, 5f))
+        }
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            !vm.uiState.value.activeSectionSelection.collapsed
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, platformShowMenuCalls)
+        composeRule.onNodeWithTag("editor_selection_menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy").assertIsDisplayed()
+        composeRule.onNodeWithText("Paste").assertDoesNotExist()
+        composeRule.onNodeWithText("Cut").assertIsDisplayed()
+        composeRule.onNodeWithText("Select All").assertIsDisplayed()
+
+        // 2. Clicking Copy copies "Hello", unselects the text/handles, and closes the menu
+        composeRule.onNodeWithText("Copy").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Hello", fakeClipboard.getText()?.text)
+        assertTrue(vm.uiState.value.activeSectionSelection.collapsed)
+        composeRule.onNodeWithTag("editor_selection_start_handle").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_selection_end_handle").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_selection_menu").assertDoesNotExist()
+
+        // 3. Re-select text (with clipboard populated) -> Paste now appears; clicking Paste replaces text & closes menu
+        fakeClipboard.setText(androidx.compose.ui.text.AnnotatedString("Akhor"))
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.onNodeWithTag("editor_text_block_clip_blk1").performTouchInput {
+            doubleClick(androidx.compose.ui.geometry.Offset(6f, 5f))
+        }
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            !vm.uiState.value.activeSectionSelection.collapsed
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("editor_selection_menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Paste").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Paste").performClick()
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("editor_selection_menu").assertDoesNotExist()
+        assertTrue(
+            "Expected pasted text to replace 'Hello', got '${vm.uiState.value.blocks.first().text}'",
+            vm.uiState.value.blocks.first().text.startsWith("Akhor "),
+        )
+
+        // 4. Select All keeps menu open with ONLY Copy & Cut even when clipboard has text, then Cut closes menu
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.onNodeWithTag("editor_text_block_clip_blk1").performTouchInput {
+            doubleClick(androidx.compose.ui.geometry.Offset(6f, 5f))
+        }
+        composeRule.waitUntil(timeoutMillis = 2_000L) {
+            !vm.uiState.value.activeSectionSelection.collapsed
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Select All").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("editor_selection_menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy").assertIsDisplayed()
+        composeRule.onNodeWithText("Cut").assertIsDisplayed()
+        composeRule.onNodeWithText("Paste").assertDoesNotExist()
+        composeRule.onNodeWithText("Select All").assertDoesNotExist()
+
+        composeRule.onNodeWithText("Cut").performClick()
+        composeRule.mainClock.advanceTimeBy(300L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("editor_selection_menu").assertDoesNotExist()
+        assertEquals("", vm.uiState.value.blocks.first().text)
+        assertEquals(0, platformShowMenuCalls)
+    }
+
+    @Test
+    fun `WritingEditorScreen removes Save button and shows Cloud Sync icon only for Cloud books`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = com.ashadujjaman.akhor.data.FolioContainer(context)
+
+        val uid = "cloud_uid_1"
+        val guestBook = Book(
+            id = "guest_only_book",
+            userId = "local_user",
+            title = "Guest Book",
+            syncStatus = SyncStatus.PENDING_UPSERT,
+        )
+        val guestChapter = Chapter(
+            id = "guest_only_ch",
+            bookId = "guest_only_book",
+            title = "Chapter 1",
+            chapterNumber = 1,
+            blocks = listOf(RichBlock(id = "g_blk", text = "Offline draft")),
+            syncStatus = SyncStatus.PENDING_UPSERT,
+        )
+        val cloudBook = Book(
+            id = "cloud_book_1",
+            userId = uid,
+            title = "Cloud Book",
+            syncStatus = SyncStatus.SYNCED,
+        )
+        val cloudChapter = Chapter(
+            id = "cloud_ch_1",
+            bookId = "cloud_book_1",
+            title = "Chapter 1",
+            chapterNumber = 1,
+            blocks = listOf(RichBlock(id = "c_blk", text = "Synced story")),
+            syncStatus = SyncStatus.SYNCED,
+        )
+
+        kotlinx.coroutines.runBlocking {
+            container.settingsRepository.setAuthUser(
+                AuthUser(uid = uid, displayName = "Cloud Author", email = "cloud@akhor.test", isSignedIn = true)
+            )
+            container.bookRepository.upsertBook(guestBook)
+            container.chapterRepository.upsertChapter(guestChapter)
+            container.bookRepository.upsertBook(cloudBook)
+            container.chapterRepository.upsertChapter(cloudChapter)
+            val db = com.ashadujjaman.akhor.data.local.FolioDatabase.getInstance(context.applicationContext)
+            db.bookDao().markSynced("cloud_book_1", 1000L, 100L)
+            db.chapterDao().markSynced("cloud_ch_1", 1000L, 100L)
+        }
+
+        val vm = com.ashadujjaman.akhor.ui.viewmodel.EditorViewModel(container)
+        vm.loadChapter("guest_only_book", "guest_only_ch")
+        val deadline1 = System.currentTimeMillis() + 5_000L
+        while (vm.uiState.value.isLoading && System.currentTimeMillis() < deadline1) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+
+        composeRule.setContent {
+            AkhorTheme {
+                com.ashadujjaman.akhor.ui.screens.WritingEditorScreen(
+                    editorViewModel = vm,
+                    mediaManager = container.mediaManager,
+                    defaultFontKey = "LORA_SERIF",
+                    galleryImages = emptyList(),
+                    onNavigateBack = {},
+                    onOpenReader = null,
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Guest-only book: Save button removed AND Cloud Sync icon stays hidden
+        composeRule.onNodeWithTag("editor_manual_save_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_cloud_sync_button").assertDoesNotExist()
+        assertEquals(
+            com.ashadujjaman.akhor.ui.viewmodel.EditorCloudSyncState.HIDDEN,
+            vm.uiState.value.cloudSyncState,
+        )
+
+        // Switch to Cloud-owned synced book: Save button still absent, Cloud Sync icon appears
+        vm.loadChapter("cloud_book_1", "cloud_ch_1")
+        val deadline2 = System.currentTimeMillis() + 5_000L
+        while ((vm.uiState.value.isLoading || vm.uiState.value.bookId != "cloud_book_1") &&
+            System.currentTimeMillis() < deadline2
+        ) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("editor_manual_save_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("editor_cloud_sync_button").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Synced to cloud").assertIsDisplayed()
+
+        // Editing a cloud chapter marks Cloud Sync state PENDING for live sync
+        vm.onDocumentTitleChange("Updated Chapter Title")
+        composeRule.waitForIdle()
+        assertEquals(
+            com.ashadujjaman.akhor.ui.viewmodel.EditorCloudSyncState.PENDING,
+            vm.uiState.value.cloudSyncState,
+        )
+        composeRule.onNodeWithContentDescription("Cloud sync pending").assertIsDisplayed()
     }
 }

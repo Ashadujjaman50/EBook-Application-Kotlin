@@ -82,6 +82,8 @@ import com.ashadujjaman.akhor.domain.model.BookWithStats
 import com.ashadujjaman.akhor.domain.model.Chapter
 import com.ashadujjaman.akhor.domain.model.ImageAsset
 import com.ashadujjaman.akhor.ui.components.AkhorDialog
+import com.ashadujjaman.akhor.ui.components.BookCloudSyncBadge
+import com.ashadujjaman.akhor.ui.components.BookCloudSyncState
 import com.ashadujjaman.akhor.ui.components.BookCoverView
 import com.ashadujjaman.akhor.ui.components.ChapterListItem
 import com.ashadujjaman.akhor.ui.components.CoverDesignerSheet
@@ -90,6 +92,7 @@ import com.ashadujjaman.akhor.ui.components.PrimaryButton
 import com.ashadujjaman.akhor.ui.components.SecondaryButton
 import com.ashadujjaman.akhor.ui.components.VerifyPinUnlockDialog
 import com.ashadujjaman.akhor.ui.components.formatRelativeDate
+import com.ashadujjaman.akhor.ui.components.resolveBookCloudSyncState
 import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 import com.ashadujjaman.akhor.ui.theme.containsBengaliScript
 import com.ashadujjaman.akhor.ui.theme.resolveEditorialFontFamily
@@ -116,6 +119,9 @@ fun BookDetailsScreen(
     onDeleteBook: (String) -> Unit,
     onExportBook: (bookId: String, format: String) -> Unit,
     isSignedIn: Boolean = false,
+    signedInUid: String? = null,
+    isBookSyncing: Boolean = false,
+    onSyncBook: () -> Unit = {},
     isLockEnabled: Boolean = false,
     isPrivateUnlocked: Boolean = false,
     onSetBookLocked: (bookId: String, locked: Boolean) -> Unit = { _, _ -> },
@@ -430,27 +436,51 @@ fun BookDetailsScreen(
 
             // Primary Actions Bar
             item {
+                val cloudSyncState = resolveBookCloudSyncState(
+                    book = book,
+                    isSignedIn = isSignedIn,
+                    signedInUid = signedInUid,
+                    isBookSyncing = isBookSyncing,
+                )
+                val compactButtonPadding = if (cloudSyncState != BookCloudSyncState.HIDDEN) {
+                    PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                } else {
+                    PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PrimaryButton(
                         text = "Continue Writing",
                         icon = Icons.Rounded.Edit,
                         onClick = { editChapterId?.let(onEditChapter) ?: run { showAddChapterDialog = true } },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
-                            .weight(1.2f)
+                            .weight(1.22f)
                             .height(50.dp)
                             .testTag("book_continue_writing_button"),
                     )
+
+                    if (cloudSyncState != BookCloudSyncState.HIDDEN) {
+                        BookCloudSyncBadge(
+                            state = cloudSyncState,
+                            onSyncClick = onSyncBook,
+                            size = 48.dp,
+                            cornerRadius = 14.dp,
+                            testTag = "book_details_sync_button",
+                        )
+                    }
 
                     SecondaryButton(
                         text = "Read Book",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         enabled = readChapterId != null,
                         onClick = { readChapterId?.let(onReadBook) },
+                        contentPadding = compactButtonPadding,
                         modifier = Modifier
                             .weight(1f)
                             .height(50.dp)

@@ -13,6 +13,7 @@ import com.ashadujjaman.akhor.domain.model.Chapter
 import com.ashadujjaman.akhor.domain.model.CoverTemplate
 import com.ashadujjaman.akhor.domain.model.ImageAsset
 import com.ashadujjaman.akhor.domain.model.RichContentSerializer
+import com.ashadujjaman.akhor.domain.model.SyncStatus
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.domain.model.WritingEntryType
 
@@ -34,6 +35,11 @@ data class BookEntity(
     val lastReadProgress: Float,
     val lastEditedChapterId: String?,
     val isLocked: Boolean = false,
+    val syncStatus: String = SyncStatus.PENDING_UPSERT.name,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long,
     val updatedAt: Long,
 )
@@ -59,6 +65,11 @@ data class ChapterEntity(
     val wordCount: Int,
     val characterCount: Int,
     val isRead: Boolean,
+    val syncStatus: String = SyncStatus.PENDING_UPSERT.name,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long,
     val updatedAt: Long,
 )
@@ -72,11 +83,19 @@ data class WritingEntryEntity(
     val entryType: String,
     val sortOrder: Int,
     val wordCount: Int,
+    val syncStatus: String = SyncStatus.PENDING_UPSERT.name,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long,
     val updatedAt: Long,
 )
 
-@Entity(tableName = "image_assets")
+@Entity(
+    tableName = "image_assets",
+    indices = [Index("bookId"), Index("chapterId"), Index("localUri")]
+)
 data class ImageAssetEntity(
     @PrimaryKey val id: String,
     val userId: String,
@@ -86,7 +105,15 @@ data class ImageAssetEntity(
     val fileName: String,
     val mimeType: String,
     val fileSizeBytes: Long,
+    val remoteUrl: String? = null,
+    val storageKey: String? = null,
+    val syncStatus: String = SyncStatus.PENDING_UPSERT.name,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long,
+    val updatedAt: Long = createdAt,
 )
 
 @Entity(
@@ -96,6 +123,12 @@ data class ImageAssetEntity(
             entity = BookEntity::class,
             parentColumns = ["id"],
             childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = ChapterEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["chapterId"],
             onDelete = ForeignKey.CASCADE
         )
     ],
@@ -111,10 +144,19 @@ data class BookmarkEntity(
     val positionPercent: Float,
     val excerpt: String,
     val note: String,
+    val syncStatus: String = SyncStatus.PENDING_UPSERT.name,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long,
+    val updatedAt: Long = createdAt,
 )
 
 // Mappers between Room entities and clean Domain models
+
+private fun parseSyncStatus(raw: String): SyncStatus =
+    runCatching { SyncStatus.valueOf(raw) }.getOrDefault(SyncStatus.PENDING_UPSERT)
 
 fun BookEntity.toDomain(): Book = Book(
     id = id,
@@ -133,6 +175,11 @@ fun BookEntity.toDomain(): Book = Book(
     lastReadProgress = lastReadProgress,
     lastEditedChapterId = lastEditedChapterId,
     isLocked = isLocked,
+    syncStatus = parseSyncStatus(syncStatus),
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -154,6 +201,11 @@ fun Book.toEntity(): BookEntity = BookEntity(
     lastReadProgress = lastReadProgress,
     lastEditedChapterId = lastEditedChapterId,
     isLocked = isLocked,
+    syncStatus = syncStatus.name,
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -167,6 +219,11 @@ fun ChapterEntity.toDomain(): Chapter = Chapter(
     wordCount = wordCount,
     characterCount = characterCount,
     isRead = isRead,
+    syncStatus = parseSyncStatus(syncStatus),
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -180,6 +237,11 @@ fun Chapter.toEntity(): ChapterEntity = ChapterEntity(
     wordCount = wordCount,
     characterCount = characterCount,
     isRead = isRead,
+    syncStatus = syncStatus.name,
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -192,6 +254,11 @@ fun WritingEntryEntity.toDomain(): WritingEntry = WritingEntry(
     entryType = runCatching { WritingEntryType.valueOf(entryType) }.getOrDefault(WritingEntryType.PARAGRAPH),
     sortOrder = sortOrder,
     wordCount = wordCount,
+    syncStatus = parseSyncStatus(syncStatus),
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -204,6 +271,11 @@ fun WritingEntry.toEntity(): WritingEntryEntity = WritingEntryEntity(
     entryType = entryType.name,
     sortOrder = sortOrder,
     wordCount = wordCount,
+    syncStatus = syncStatus.name,
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
@@ -217,7 +289,15 @@ fun ImageAssetEntity.toDomain(): ImageAsset = ImageAsset(
     fileName = fileName,
     mimeType = mimeType,
     fileSizeBytes = fileSizeBytes,
+    remoteUrl = remoteUrl,
+    storageKey = storageKey,
+    syncStatus = parseSyncStatus(syncStatus),
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
+    updatedAt = updatedAt,
 )
 
 fun ImageAsset.toEntity(): ImageAssetEntity = ImageAssetEntity(
@@ -229,7 +309,15 @@ fun ImageAsset.toEntity(): ImageAssetEntity = ImageAssetEntity(
     fileName = fileName,
     mimeType = mimeType,
     fileSizeBytes = fileSizeBytes,
+    remoteUrl = remoteUrl,
+    storageKey = storageKey,
+    syncStatus = syncStatus.name,
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
+    updatedAt = updatedAt,
 )
 
 fun BookmarkEntity.toDomain(): Bookmark = Bookmark(
@@ -242,7 +330,13 @@ fun BookmarkEntity.toDomain(): Bookmark = Bookmark(
     positionPercent = positionPercent,
     excerpt = excerpt,
     note = note,
+    syncStatus = parseSyncStatus(syncStatus),
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
+    updatedAt = updatedAt,
 )
 
 fun Bookmark.toEntity(): BookmarkEntity = BookmarkEntity(
@@ -255,5 +349,11 @@ fun Bookmark.toEntity(): BookmarkEntity = BookmarkEntity(
     positionPercent = positionPercent,
     excerpt = excerpt,
     note = note,
+    syncStatus = syncStatus.name,
+    isDeleted = isDeleted,
+    deletedAt = deletedAt,
+    lastSyncedAt = lastSyncedAt,
+    version = version,
     createdAt = createdAt,
+    updatedAt = updatedAt,
 )

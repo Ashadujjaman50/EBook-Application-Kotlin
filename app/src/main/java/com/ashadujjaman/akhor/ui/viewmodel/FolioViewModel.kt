@@ -8,6 +8,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ashadujjaman.akhor.data.FolioContainer
 import com.ashadujjaman.akhor.data.repository.GoogleSignInResult
+import com.ashadujjaman.akhor.data.sync.SyncOutcome
+import com.ashadujjaman.akhor.data.sync.SyncUiState
 import com.ashadujjaman.akhor.domain.model.AppPreferences
 import com.ashadujjaman.akhor.domain.model.AppThemeMode
 import com.ashadujjaman.akhor.domain.model.AuthUser
@@ -30,6 +32,8 @@ import com.ashadujjaman.akhor.domain.model.StorageUsageStats
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.domain.model.WritingEntryType
 import com.ashadujjaman.akhor.domain.model.WritingStats
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,14 +65,30 @@ class FolioViewModel(
     private val _isPrivateUnlocked = MutableStateFlow(false)
     val isPrivateUnlocked: StateFlow<Boolean> = _isPrivateUnlocked.asStateFlow()
 
+    private var failedPinAttempts = 0
+    private var pinLockoutUntilMs = 0L
+    private var searchJob: Job? = null
+
     val booksWithStats: StateFlow<List<BookWithStats>> = container.bookRepository.observeBooksWithStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val writingEntries: StateFlow<List<WritingEntry>> = container.writingEntryRepository.observeAllEntries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val bookmarks: StateFlow<List<Bookmark>> = container.bookmarkRepository.observeAllBookmarks()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val bookmarks: StateFlow<List<Bookmark>> = combine(
+        container.bookmarkRepository.observeAllBookmarks(),
+        booksWithStats,
+        preferences,
+        _isPrivateUnlocked,
+    ) { allBookmarks, books, prefs, unlocked ->
+        val lockedBookIds = books.filter { it.book.isLocked }.map { it.book.id }.toSet()
+        val canSeeLocked = prefs.authUser.isSignedIn && (!prefs.isLockEnabled || unlocked)
+        if (canSeeLocked || lockedBookIds.isEmpty()) {
+            allBookmarks
+        } else {
+            allBookmarks.filter { it.bookId !in lockedBookIds }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val galleryImages: StateFlow<List<ImageAsset>> = container.imageRepository.observeGalleryImages()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -118,16 +138,107 @@ class FolioViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    val syncState: StateFlow<SyncUiState> = container.syncManager.syncUiState
+    val syncingBookIds: StateFlow<Set<String>> = container.syncManager.syncingBookIds
+
     init {
         viewModelScope.launch {
             container.sampleSeeder.seedIfFirstLaunch()
-            container.authRepository.currentSignedInUser()?.let { firebaseUser ->
+            val firebaseUser = container.authRepository.currentSignedInUser()
+            if (firebaseUser != null) {
                 val stored = container.settingsRepository.preferencesFlow.first()
                 if (!stored.authUser.isSignedIn || stored.authUser.uid != firebaseUser.uid) {
                     container.settingsRepository.setAuthUser(firebaseUser)
                 }
+                container.enablePeriodicSyncIfSignedIn(true)
+                container.syncManager.refreshStatusFromPreferences()
+                launch { container.syncManager.syncNow() }
+            } else {
+                container.cancelAllCloudSync()
+                container.syncManager.refreshStatusFromPreferences()
             }
             refreshStorageStats()
+        }
+    }
+
+    private fun currentSyncOwnerUid(): String {
+        val user = preferences.value.authUser
+        return if (user.isSignedIn && user.uid.isNotBlank() && user.uid != "local_user") user.uid else "local_user"
+    }
+
+    private fun scheduleSyncIfSignedIn() {
+        val user = preferences.value.authUser
+        if (user.isSignedIn && user.uid.isNotBlank() && user.uid != "local_user") {
+            container.scheduleSyncIfSignedIn(true)
+        }
+    }
+
+    fun syncNow() {
+        val user = preferences.value.authUser
+        if (!user.isSignedIn || user.uid.isBlank() || user.uid == "local_user") {
+            showMessage("Sign in with Google to enable cloud sync")
+            return
+        }
+        viewModelScope.launch {
+            handleSyncOutcome(
+                outcome = container.syncManager.syncNow(),
+                successMessage = "Synced with cloud",
+            )
+        }
+    }
+
+    fun syncBook(bookId: String, onBookIdUpdated: ((String) -> Unit)? = null) {
+        val user = preferences.value.authUser
+        if (!user.isSignedIn || user.uid.isBlank() || user.uid == "local_user") {
+            showMessage("Sign in with Google to sync this book")
+            return
+        }
+        viewModelScope.launch {
+            handleSyncOutcome(
+                outcome = container.syncManager.syncBook(bookId),
+                successMessage = "Synced to cloud",
+                originalBookId = bookId,
+                onBookIdUpdated = onBookIdUpdated,
+            )
+        }
+    }
+
+    fun syncSelectedItems(bookIds: Set<String>, entryIds: Set<String>) {
+        val user = preferences.value.authUser
+        if (!user.isSignedIn || user.uid.isBlank() || user.uid == "local_user") {
+            showMessage("Sign in with Google to sync selected items")
+            return
+        }
+        if (bookIds.isEmpty() && entryIds.isEmpty()) {
+            syncNow()
+            return
+        }
+        viewModelScope.launch {
+            handleSyncOutcome(
+                outcome = container.syncManager.syncSelectedItems(bookIds, entryIds),
+                successMessage = "Synced to cloud",
+            )
+        }
+    }
+
+    private fun handleSyncOutcome(
+        outcome: SyncOutcome,
+        successMessage: String,
+        originalBookId: String? = null,
+        onBookIdUpdated: ((String) -> Unit)? = null,
+    ) {
+        when (outcome) {
+            is SyncOutcome.SkippedGuest ->
+                showMessage("Sign in with Google to enable cloud sync")
+            is SyncOutcome.Success -> {
+                val updatedId = outcome.syncedBookId
+                if (originalBookId != null && !updatedId.isNullOrBlank() && updatedId != originalBookId) {
+                    onBookIdUpdated?.invoke(updatedId)
+                }
+                showMessage(successMessage)
+            }
+            is SyncOutcome.Failure ->
+                showMessage("Sync paused. Saved offline")
         }
     }
 
@@ -147,7 +258,10 @@ class FolioViewModel(
                     if (!googleName.isNullOrBlank() && (currentAuthor.isBlank() || currentAuthor == "Me")) {
                         container.settingsRepository.setAuthorDisplayName(googleName)
                     }
-                    showMessage("Signed in as ${result.user.effectiveName}")
+                    container.enablePeriodicSyncIfSignedIn(true)
+                    container.syncManager.refreshStatusFromPreferences()
+                    launch { container.syncManager.syncNow() }
+                    showMessage("Welcome back, ${result.user.effectiveName}")
                 }
                 is GoogleSignInResult.Cancelled -> Unit
                 is GoogleSignInResult.Error -> {
@@ -162,8 +276,10 @@ class FolioViewModel(
     fun continueAsGuest() {
         _authError.value = null
         viewModelScope.launch {
+            container.cancelAllCloudSync()
             container.settingsRepository.setAuthUser(AuthUser(isSignedIn = false))
             container.settingsRepository.setAuthPromptCompleted(true)
+            container.syncManager.refreshStatusFromPreferences()
         }
     }
 
@@ -172,11 +288,15 @@ class FolioViewModel(
         _isAuthBusy.value = true
         _authError.value = null
         _isPrivateUnlocked.value = false
+        failedPinAttempts = 0
+        pinLockoutUntilMs = 0L
         viewModelScope.launch {
+            container.cancelAllCloudSync()
             container.authRepository.signOut()
             container.settingsRepository.setAuthUser(AuthUser(isSignedIn = false))
             container.settingsRepository.setAuthPromptCompleted(true)
-            showMessage("Signed out. Continuing in Guest Mode.")
+            container.syncManager.refreshStatusFromPreferences()
+            showMessage("Signed out. Continuing as Guest")
             _isAuthBusy.value = false
         }
     }
@@ -193,7 +313,7 @@ class FolioViewModel(
         }
         container.settingsRepository.enableLockWithPin(clean)
         _isPrivateUnlocked.value = true
-        showMessage("Private Lock Mode enabled")
+        showMessage("Private Lock enabled")
         return null
     }
 
@@ -202,7 +322,7 @@ class FolioViewModel(
         val ok = container.settingsRepository.disableLockWithPin(pin.trim())
         if (ok) {
             _isPrivateUnlocked.value = false
-            showMessage("Private Lock Mode disabled")
+            showMessage("Private Lock disabled")
         }
         return ok
     }
@@ -220,9 +340,25 @@ class FolioViewModel(
 
     suspend fun unlockPrivateBooks(pin: String): Boolean {
         if (!preferences.value.authUser.isSignedIn) return false
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMs) {
+            val remainingSec = ((pinLockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+            showMessage("Too many incorrect PIN attempts. Try again in ${remainingSec}s.")
+            return false
+        }
         val ok = container.settingsRepository.verifyLockPin(pin.trim())
         if (ok) {
+            failedPinAttempts = 0
+            pinLockoutUntilMs = 0L
             _isPrivateUnlocked.value = true
+        } else {
+            failedPinAttempts++
+            if (failedPinAttempts >= 5) {
+                val shift = (failedPinAttempts - 5).coerceAtMost(5)
+                val cooldownMs = (30_000L shl shift).coerceAtMost(900_000L)
+                pinLockoutUntilMs = now + cooldownMs
+                showMessage("Too many incorrect PIN attempts. Locked for ${cooldownMs / 1000L}s.")
+            }
         }
         return ok
     }
@@ -233,17 +369,13 @@ class FolioViewModel(
 
     fun setBookLocked(bookId: String, locked: Boolean) {
         if (!preferences.value.authUser.isSignedIn) {
-            showMessage("Sign in with Google to use the Private Lock feature")
+            showMessage("Sign in with Google to use Private Lock")
             return
         }
         viewModelScope.launch {
-            val target = booksWithStats.value.find { it.book.id == bookId }?.book
             container.bookRepository.setBookLocked(bookId, locked)
-            if (locked) {
-                showMessage("Moved to Private (kept in ${target?.genre?.label ?: "original category"})")
-            } else {
-                showMessage("Removed from Private (${target?.genre?.label ?: "category"} restored)")
-            }
+            scheduleSyncIfSignedIn()
+            showMessage(if (locked) "Moved to Private shelf" else "Restored from Private shelf")
         }
     }
 
@@ -284,6 +416,7 @@ class FolioViewModel(
 
         val book = Book(
             id = bookId,
+            userId = currentSyncOwnerUid(),
             title = finalTitle,
             subtitle = subtitle.trim(),
             description = description.trim(),
@@ -316,6 +449,7 @@ class FolioViewModel(
         container.bookRepository.upsertBook(book)
         container.chapterRepository.upsertChapter(chapter)
         container.settingsRepository.setLastEdited(bookId, firstChapterId)
+        scheduleSyncIfSignedIn()
         refreshStorageStats()
         return bookId to firstChapterId
     }
@@ -323,6 +457,7 @@ class FolioViewModel(
     fun updateBook(book: Book) {
         viewModelScope.launch {
             container.bookRepository.upsertBook(book.copy(updatedAt = System.currentTimeMillis()))
+            scheduleSyncIfSignedIn()
             showMessage("Book details updated")
         }
     }
@@ -333,20 +468,28 @@ class FolioViewModel(
             container.bookRepository.upsertBook(
                 book.copy(status = newStatus, updatedAt = System.currentTimeMillis())
             )
-            showMessage(if (newStatus == BookStatus.ARCHIVED) "Moved to Archive" else "Restored from Archive")
+            scheduleSyncIfSignedIn()
+            showMessage(if (newStatus == BookStatus.ARCHIVED) "Moved to Archive" else "Restored to library")
         }
     }
 
     fun deleteBook(bookId: String) {
         viewModelScope.launch {
             container.bookRepository.deleteBook(bookId)
+            scheduleSyncIfSignedIn()
             refreshStorageStats()
             showMessage("Book deleted")
         }
     }
 
     suspend fun importCoverImage(uri: Uri, bookId: String? = null): String? {
-        val asset = container.imageRepository.importFromUri(uri, bookId = bookId, chapterId = null)
+        val asset = container.imageRepository.importFromUri(
+            sourceUri = uri,
+            bookId = bookId,
+            chapterId = null,
+            userId = currentSyncOwnerUid(),
+        )
+        scheduleSyncIfSignedIn()
         refreshStorageStats()
         return asset?.localUri
     }
@@ -367,6 +510,7 @@ class FolioViewModel(
             updatedAt = now,
         )
         container.chapterRepository.upsertChapter(chapter)
+        scheduleSyncIfSignedIn()
         return chapter
     }
 
@@ -376,6 +520,7 @@ class FolioViewModel(
             container.chapterRepository.upsertChapter(
                 chapter.copy(title = newTitle.trim(), updatedAt = System.currentTimeMillis())
             )
+            scheduleSyncIfSignedIn()
             showMessage("Chapter renamed")
         }
     }
@@ -383,13 +528,15 @@ class FolioViewModel(
     fun reorderChapters(bookId: String, orderedChapterIds: List<String>) {
         viewModelScope.launch {
             container.chapterRepository.reorderChapters(bookId, orderedChapterIds)
+            scheduleSyncIfSignedIn()
         }
     }
 
     fun deleteChapter(chapterId: String) {
         viewModelScope.launch {
             container.chapterRepository.deleteChapter(chapterId)
-            showMessage("Chapter removed")
+            scheduleSyncIfSignedIn()
+            showMessage("Chapter deleted")
         }
     }
 
@@ -403,6 +550,7 @@ class FolioViewModel(
         val now = System.currentTimeMillis()
         val entry = WritingEntry(
             id = UUID.randomUUID().toString(),
+            userId = currentSyncOwnerUid(),
             title = title.trim().ifBlank { "Untitled ${type.label}" },
             blocks = listOf(RichBlock.emptyParagraph()),
             entryType = type,
@@ -412,19 +560,22 @@ class FolioViewModel(
             updatedAt = now,
         )
         container.writingEntryRepository.upsertEntry(entry)
+        scheduleSyncIfSignedIn()
         return entry
     }
 
     fun reorderWritingEntries(orderedIds: List<String>) {
         viewModelScope.launch {
             container.writingEntryRepository.reorderEntries(orderedIds)
+            scheduleSyncIfSignedIn()
         }
     }
 
     fun deleteWritingEntry(entryId: String) {
         viewModelScope.launch {
             container.writingEntryRepository.deleteEntry(entryId)
-            showMessage("Writing entry deleted")
+            scheduleSyncIfSignedIn()
+            showMessage("Note deleted")
         }
     }
 
@@ -452,6 +603,7 @@ class FolioViewModel(
 
         val book = Book(
             id = bookId,
+            userId = currentSyncOwnerUid(),
             title = bookTitle.trim().ifBlank { "Combined Anthology" },
             description = "Compiled from ${selected.size} writing entries.",
             genre = BookGenre.LITERARY_FICTION,
@@ -477,7 +629,8 @@ class FolioViewModel(
         )
         container.bookRepository.upsertBook(book)
         container.chapterRepository.upsertChapter(chapter)
-        showMessage("Combined ${selected.size} entries into \"${book.title}\"")
+        scheduleSyncIfSignedIn()
+        showMessage("Combined notes into \"${book.title}\"")
         return bookId
     }
 
@@ -490,6 +643,7 @@ class FolioViewModel(
             if (progress >= 0.92f) {
                 container.chapterRepository.markChapterRead(chapterId, true)
             }
+            scheduleSyncIfSignedIn()
         }
     }
 
@@ -505,6 +659,7 @@ class FolioViewModel(
         viewModelScope.launch {
             val bookmark = Bookmark(
                 id = UUID.randomUUID().toString(),
+                userId = currentSyncOwnerUid(),
                 bookId = bookId,
                 chapterId = chapterId,
                 bookTitle = bookTitle,
@@ -515,6 +670,7 @@ class FolioViewModel(
                 createdAt = System.currentTimeMillis(),
             )
             container.bookmarkRepository.upsertBookmark(bookmark)
+            scheduleSyncIfSignedIn()
             showMessage("Bookmark saved")
         }
     }
@@ -522,6 +678,7 @@ class FolioViewModel(
     fun updateBookmarkNote(bookmark: Bookmark, newNote: String) {
         viewModelScope.launch {
             container.bookmarkRepository.upsertBookmark(bookmark.copy(note = newNote.trim()))
+            scheduleSyncIfSignedIn()
             showMessage("Note updated")
         }
     }
@@ -529,6 +686,7 @@ class FolioViewModel(
     fun deleteBookmark(bookmarkId: String) {
         viewModelScope.launch {
             container.bookmarkRepository.deleteBookmark(bookmarkId)
+            scheduleSyncIfSignedIn()
             showMessage("Bookmark removed")
         }
     }
@@ -536,7 +694,10 @@ class FolioViewModel(
     // --- Preferences ---
 
     fun setAppThemeMode(mode: AppThemeMode) {
-        viewModelScope.launch { container.settingsRepository.setAppThemeMode(mode) }
+        viewModelScope.launch {
+            container.settingsRepository.setAppThemeMode(mode)
+            scheduleSyncIfSignedIn()
+        }
     }
 
     fun cycleQuickTheme(currentlyDark: Boolean) {
@@ -544,28 +705,45 @@ class FolioViewModel(
     }
 
     fun updateReadingPreferences(prefs: ReadingPreferences) {
-        viewModelScope.launch { container.settingsRepository.updateReadingPreferences(prefs) }
+        viewModelScope.launch {
+            container.settingsRepository.updateReadingPreferences(prefs)
+            scheduleSyncIfSignedIn()
+        }
     }
 
     fun setDefaultLibrarySort(sort: LibrarySortOption) {
-        viewModelScope.launch { container.settingsRepository.setDefaultLibrarySort(sort) }
+        viewModelScope.launch {
+            container.settingsRepository.setDefaultLibrarySort(sort)
+            scheduleSyncIfSignedIn()
+        }
     }
 
     fun setLibraryViewMode(mode: LibraryViewMode) {
-        viewModelScope.launch { container.settingsRepository.setLibraryViewMode(mode) }
+        viewModelScope.launch {
+            container.settingsRepository.setLibraryViewMode(mode)
+            scheduleSyncIfSignedIn()
+        }
     }
 
     fun setAuthorDisplayName(name: String) {
-        viewModelScope.launch { container.settingsRepository.setAuthorDisplayName(name) }
+        viewModelScope.launch {
+            container.settingsRepository.setAuthorDisplayName(name)
+            scheduleSyncIfSignedIn()
+        }
     }
 
     // --- Pre-loaded Gallery (Upload Folder) ---
 
     suspend fun saveGalleryImage(bitmap: Bitmap, label: String): ImageAsset? {
-        val saved = container.imageRepository.saveGalleryBitmap(bitmap, label)
+        val saved = container.imageRepository.saveGalleryBitmap(
+            bitmap = bitmap,
+            displayName = label,
+            userId = currentSyncOwnerUid(),
+        )
         if (saved != null) {
+            scheduleSyncIfSignedIn()
             refreshStorageStats()
-            showMessage("Saved \"$label\" to Upload folder")
+            showMessage("Saved to Upload folder")
         }
         return saved
     }
@@ -573,8 +751,9 @@ class FolioViewModel(
     suspend fun updateGalleryImage(assetId: String, bitmap: Bitmap, label: String): ImageAsset? {
         val updated = container.imageRepository.updateGalleryBitmap(assetId, bitmap, label)
         if (updated != null) {
+            scheduleSyncIfSignedIn()
             refreshStorageStats()
-            showMessage("Updated \"$label\" in Upload folder")
+            showMessage("Image updated")
         }
         return updated
     }
@@ -582,8 +761,9 @@ class FolioViewModel(
     fun deleteGalleryImage(assetId: String) {
         viewModelScope.launch {
             container.imageRepository.deleteImageAsset(assetId)
+            scheduleSyncIfSignedIn()
             refreshStorageStats()
-            showMessage("Removed image from Upload folder")
+            showMessage("Image removed")
         }
     }
 
@@ -591,7 +771,13 @@ class FolioViewModel(
 
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
-        viewModelScope.launch {
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _rawSearchResults.value = emptyList()
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(200L)
             _rawSearchResults.value = container.searchService.search(query)
         }
     }
@@ -603,8 +789,9 @@ class FolioViewModel(
             container.bookRepository.deleteAllBooks()
             container.writingEntryRepository.deleteAllEntries()
             container.bookmarkRepository.deleteAllBookmarks()
+            scheduleSyncIfSignedIn()
             refreshStorageStats()
-            showMessage("Library cleared. Your bookshelf is ready for its first story.")
+            showMessage("Library cleared")
         }
     }
 

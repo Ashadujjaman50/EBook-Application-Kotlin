@@ -68,6 +68,7 @@ import com.ashadujjaman.akhor.ui.components.EmptyState
 import com.ashadujjaman.akhor.ui.components.LockPinSetupOrDisableDialog
 import com.ashadujjaman.akhor.ui.components.SearchBar
 import com.ashadujjaman.akhor.ui.components.VerifyPinUnlockDialog
+import com.ashadujjaman.akhor.ui.components.resolveBookCloudSyncState
 import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 
 @Composable
@@ -80,6 +81,9 @@ fun LibraryScreen(
     onOpenBookDetails: (String) -> Unit,
     onCreateNewBook: () -> Unit,
     isSignedIn: Boolean = false,
+    signedInUid: String? = null,
+    syncingBookIds: Set<String> = emptySet(),
+    onSyncBook: (String) -> Unit = {},
     isLockEnabled: Boolean = false,
     isPrivateUnlocked: Boolean = false,
     onVerifyPinToUnlock: suspend (String) -> Boolean = { true },
@@ -580,6 +584,13 @@ fun LibraryScreen(
                         BookCardGrid(
                             bookWithStats = item,
                             onClick = { onOpenBookDetails(item.book.id) },
+                            cloudSyncState = resolveBookCloudSyncState(
+                                book = item.book,
+                                isSignedIn = isSignedIn,
+                                signedInUid = signedInUid,
+                                isBookSyncing = item.book.id in syncingBookIds,
+                            ),
+                            onSyncClick = { onSyncBook(item.book.id) },
                             testTag = "library_book_card_${item.book.id}",
                         )
                     }
@@ -594,6 +605,13 @@ fun LibraryScreen(
                         BookCardList(
                             bookWithStats = item,
                             onClick = { onOpenBookDetails(item.book.id) },
+                            cloudSyncState = resolveBookCloudSyncState(
+                                book = item.book,
+                                isSignedIn = isSignedIn,
+                                signedInUid = signedInUid,
+                                isBookSyncing = item.book.id in syncingBookIds,
+                            ),
+                            onSyncClick = { onSyncBook(item.book.id) },
                             testTag = "library_book_card_${item.book.id}",
                         )
                     }

@@ -41,6 +41,12 @@ class GoogleAuthRepository(context: Context) : AuthRepository {
         )
     }
 
+    override suspend fun getIdToken(forceRefresh: Boolean): String? {
+        if (FirebaseApp.getApps(appContext).isEmpty()) return null
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() ?: return null
+        return runCatching { user.getIdToken(forceRefresh).awaitResult().token }.getOrNull()
+    }
+
     override suspend fun signInWithGoogle(activityContext: Context): GoogleSignInResult {
         val webClientId = resolveWebClientId()
         if (webClientId.isNullOrBlank()) {

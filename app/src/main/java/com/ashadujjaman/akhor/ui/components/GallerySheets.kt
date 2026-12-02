@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -298,8 +299,8 @@ fun MediaFolderPickerSection(
             ) {
                 FolderTileCard(
                     title = "Default",
-                    subtitle = "${defaultPlates.size} literary scenes",
-                    previewModels = defaultPlates.take(2).mapNotNull { LocalMediaManager.resolveCoilModel(it.uriRef) },
+                    subtitle = "${defaultPlates.size} scenes",
+                    previewModels = defaultPlates.take(3).mapNotNull { LocalMediaManager.resolveCoilModel(it.uriRef) },
                     isOpen = false,
                     onClick = { openedFolder = MediaFolder.DEFAULT },
                     modifier = Modifier
@@ -308,8 +309,8 @@ fun MediaFolderPickerSection(
                 )
                 FolderTileCard(
                     title = "Upload",
-                    subtitle = if (uploadImages.isEmpty()) "Pre-loaded gallery" else "${uploadImages.size} saved",
-                    previewModels = uploadImages.take(2).mapNotNull { LocalMediaManager.resolveCoilModel(it.localUri) },
+                    subtitle = if (uploadImages.isEmpty()) "0 saved · Gallery" else "${uploadImages.size} saved",
+                    previewModels = uploadImages.take(3).mapNotNull { LocalMediaManager.resolveCoilModel(it.localUri) },
                     isOpen = false,
                     onClick = { openedFolder = MediaFolder.UPLOAD },
                     modifier = Modifier
@@ -506,65 +507,100 @@ private fun FolderTileCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = AkhorTheme.colors
-    Column(modifier = modifier.clickable(onClick = onClick)) {
-        // Subtle folder top ear
-        Box(
-            modifier = Modifier
-                .padding(start = 10.dp)
-                .width(46.dp)
-                .height(8.dp)
-                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                .background(colors.softSurface),
-        )
-        Surface(
-            shape = RoundedCornerShape(topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp, topStart = 4.dp),
-            color = colors.surfaceElevated,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier.fillMaxWidth(),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Symmetrical top media preview window
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(colors.softSurface.copy(alpha = 0.5f))
+                    .border(1.dp, colors.border.copy(alpha = 0.7f), RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+                if (previewModels.isNotEmpty()) {
+                    Row(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.softSurface),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxSize()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isOpen) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        previewModels.take(2).forEach { model ->
+                        previewModels.take(3).forEach { model ->
                             AsyncImage(
                                 model = model,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .border(1.dp, colors.border, RoundedCornerShape(6.dp)),
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(8.dp)),
                             )
                         }
+                        if (previewModels.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Collections,
+                            contentDescription = null,
+                            tint = colors.primary.copy(alpha = 0.65f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "No photos yet",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
                     }
                 }
-                Column {
+            }
+
+            // Aligned footer with folder badge, label, and chevron
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(colors.softSurface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isOpen) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = subtitle,
@@ -574,6 +610,12 @@ private fun FolderTileCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

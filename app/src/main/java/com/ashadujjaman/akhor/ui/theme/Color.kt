@@ -69,6 +69,49 @@ val LiteraryCoverColors: List<Pair<String, Color>> = listOf(
     "#2E3C33" to Color(0xFF2E3C33), // Midnight Forest
 )
 
+// Curated Cover Title Ink Palette (for Cover Photo & Stylized Book Covers)
+val CoverTitleTextColors: List<Pair<String, Color>> = listOf(
+    "#FFFDF9" to Color(0xFFFFFDF9), // Warm Ivory (Default)
+    "#FFFFFF" to Color(0xFFFFFFFF), // Pure White
+    "#E5E7EB" to Color(0xFFE5E7EB), // Silver Pewter
+    "#F4D58D" to Color(0xFFF4D58D), // Antiqued Gold Foil
+    "#FFE066" to Color(0xFFFFE066), // Sunlit Gold
+    "#FF9F68" to Color(0xFFFF9F68), // Sunset Apricot
+    "#F2C6C2" to Color(0xFFF2C6C2), // Soft Rose
+    "#E86A58" to Color(0xFFE86A58), // Vermilion Coral
+    "#C0392B" to Color(0xFFC0392B), // Crimson Ink
+    "#D7A1F9" to Color(0xFFD7A1F9), // Soft Lavender
+    "#DCE5D8" to Color(0xFFDCE5D8), // Mist Sage
+    "#64DFDF" to Color(0xFF64DFDF), // Teal Mist
+    "#BCE0FD" to Color(0xFFBCE0FD), // Moonlight Blue
+    "#4EA8DE" to Color(0xFF4EA8DE), // Cerulean Blue
+    "#596B58" to Color(0xFF596B58), // Signature Sage Ink
+    "#8B5E3C" to Color(0xFF8B5E3C), // Chestnut Bark
+    "#252B26" to Color(0xFF252B26), // Deep Charcoal Ink
+    "#141915" to Color(0xFF141915), // Midnight Ink
+)
+
+fun extractCoverBgHex(storedColorHex: String?): String {
+    val part = storedColorHex?.trim().orEmpty().substringBefore("|").trim()
+    return part.ifBlank { "#596B58" }
+}
+
+fun extractCoverTitleHex(storedColorHex: String?): String? {
+    val raw = storedColorHex?.trim().orEmpty()
+    if (!raw.contains("|")) return null
+    return raw.substringAfter("|").trim().takeIf { it.isNotBlank() }
+}
+
+fun encodeCoverColorHex(bgHex: String, titleHex: String?): String {
+    val cleanBg = extractCoverBgHex(bgHex)
+    val cleanTitle = titleHex?.trim()?.takeIf { it.isNotBlank() }
+    return if (cleanTitle == null || cleanTitle.equals("#FFFDF9", ignoreCase = true)) {
+        cleanBg
+    } else {
+        "$cleanBg|$cleanTitle"
+    }
+}
+
 // Rich Text Ink & Highlight Options (harmonized with Sage & Cream paper)
 val EditorTextColorSwatches: List<Pair<String?, String>> = listOf(
     null to "Default",

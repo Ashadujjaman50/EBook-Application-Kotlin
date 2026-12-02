@@ -201,4 +201,35 @@ class RichContentTest {
         assertTrue(pBlock.spans.any { it.italic })
         assertTrue(roundTripped.any { it.type == BlockType.BULLET_LIST && it.text == "List item one" })
     }
+
+    @Test
+    fun `RichEditorHtmlBridge preserves BLOCKQUOTE, ids, and fontFamilyKey across middle insertion`() {
+        val original = listOf(
+            RichBlock(
+                id = "id_quote",
+                type = BlockType.BLOCKQUOTE,
+                text = "Inner reflection",
+                fontFamilyKey = "NOTO_SERIF_BENGALI",
+            ),
+            RichBlock(
+                id = "id_tail",
+                type = BlockType.PARAGRAPH,
+                text = "Closing paragraph",
+                fontFamilyKey = "HIND_SILIGURI",
+            ),
+        )
+        val editedHtml = "<p>Inner reflection</p><p>Inserted line</p><p>Closing paragraph</p>"
+        val parsed = RichEditorHtmlBridge.htmlToBlocks(editedHtml, original)
+
+        assertEquals(3, parsed.size)
+        assertEquals("id_quote", parsed[0].id)
+        assertEquals(BlockType.BLOCKQUOTE, parsed[0].type)
+        assertEquals("NOTO_SERIF_BENGALI", parsed[0].fontFamilyKey)
+
+        assertTrue(parsed[1].id != "id_quote" && parsed[1].id != "id_tail")
+        assertEquals(BlockType.PARAGRAPH, parsed[1].type)
+
+        assertEquals("id_tail", parsed[2].id)
+        assertEquals("HIND_SILIGURI", parsed[2].fontFamilyKey)
+    }
 }

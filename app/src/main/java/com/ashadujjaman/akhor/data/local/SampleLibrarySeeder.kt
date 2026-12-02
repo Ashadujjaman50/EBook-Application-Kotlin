@@ -20,6 +20,7 @@ import com.ashadujjaman.akhor.domain.model.RichContentUtils
 import com.ashadujjaman.akhor.domain.model.TextSpanStyle
 import com.ashadujjaman.akhor.domain.model.WritingEntry
 import com.ashadujjaman.akhor.domain.model.WritingEntryType
+import java.util.UUID
 
 /**
  * Seeds realistic Bengali & English literary sample books, chapters with inline images,
@@ -45,10 +46,10 @@ class SampleLibrarySeeder(
         val dayMs = 86_400_000L
 
         // --- Book 1: নীল আকাশের নিচে (Novel, Romance, In Progress) ---
-        val book1Id = "sample_book_nil_akash"
-        val ch1Id = "sample_ch_prothom_dekha"
-        val ch2Id = "sample_ch_ochena_onubhuti"
-        val ch3Id = "sample_ch_shesh_bikeler_brishti"
+        val book1Id = UUID.randomUUID().toString()
+        val ch1Id = UUID.randomUUID().toString()
+        val ch2Id = UUID.randomUUID().toString()
+        val ch3Id = UUID.randomUUID().toString()
 
         val book1 = Book(
             id = book1Id,
@@ -151,9 +152,9 @@ class SampleLibrarySeeder(
         )
 
         // --- Book 2: কিছু না বলা কথা (Collection of Stories, Literary Fiction, Draft) ---
-        val book2Id = "sample_book_kichu_na_bola"
-        val book2Ch1Id = "sample_ch_bikel_cha"
-        val book2Ch2Id = "sample_ch_shesh_chithi"
+        val book2Id = UUID.randomUUID().toString()
+        val book2Ch1Id = UUID.randomUUID().toString()
+        val book2Ch2Id = UUID.randomUUID().toString()
 
         val book2 = Book(
             id = book2Id,
@@ -207,8 +208,8 @@ class SampleLibrarySeeder(
         )
 
         // --- Book 3: আমার ডায়েরি (Personal Journal, Personal, In Progress) ---
-        val book3Id = "sample_book_amar_diary"
-        val book3Ch1Id = "sample_ch_diary_entry_1"
+        val book3Id = UUID.randomUUID().toString()
+        val book3Ch1Id = UUID.randomUUID().toString()
 
         val book3 = Book(
             id = book3Id,
@@ -346,7 +347,7 @@ class SampleLibrarySeeder(
         )
         writingEntryRepository.upsertEntry(
             WritingEntry(
-                id = "sample_entry_station",
+                id = UUID.randomUUID().toString(),
                 title = "রেলস্টেশনের নিস্তব্ধতা",
                 blocks = entry1Blocks,
                 entryType = WritingEntryType.SCENE,
@@ -358,7 +359,7 @@ class SampleLibrarySeeder(
         )
         writingEntryRepository.upsertEntry(
             WritingEntry(
-                id = "sample_entry_lamplight",
+                id = UUID.randomUUID().toString(),
                 title = "Midnight Desk Note",
                 blocks = entry2Blocks,
                 entryType = WritingEntryType.PARAGRAPH,
@@ -372,7 +373,7 @@ class SampleLibrarySeeder(
         // Seed a private sample Bookmark
         bookmarkRepository.upsertBookmark(
             Bookmark(
-                id = "sample_bookmark_1",
+                id = UUID.randomUUID().toString(),
                 bookId = book1Id,
                 chapterId = ch3Id,
                 bookTitle = book1.title,

@@ -123,6 +123,12 @@ data class UserProfile(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+enum class SyncStatus {
+    SYNCED,
+    PENDING_UPSERT,
+    PENDING_DELETE,
+}
+
 @JsonClass(generateAdapter = true)
 data class Book(
     val id: String,
@@ -141,6 +147,11 @@ data class Book(
     val lastReadProgress: Float = 0f,
     val lastEditedChapterId: String? = null,
     val isLocked: Boolean = false,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_UPSERT,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -155,6 +166,11 @@ data class Chapter(
     val wordCount: Int = 0,
     val characterCount: Int = 0,
     val isRead: Boolean = false,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_UPSERT,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -168,6 +184,11 @@ data class WritingEntry(
     val entryType: WritingEntryType = WritingEntryType.PARAGRAPH,
     val sortOrder: Int = 0,
     val wordCount: Int = 0,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_UPSERT,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -182,7 +203,15 @@ data class ImageAsset(
     val fileName: String,
     val mimeType: String = "image/jpeg",
     val fileSizeBytes: Long = 0L,
+    val remoteUrl: String? = null,
+    val storageKey: String? = null,
+    val syncStatus: SyncStatus = SyncStatus.PENDING_UPSERT,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = createdAt,
 )
 
 @JsonClass(generateAdapter = true)
@@ -196,7 +225,13 @@ data class Bookmark(
     val positionPercent: Float = 0f,
     val excerpt: String = "",
     val note: String = "",
+    val syncStatus: SyncStatus = SyncStatus.PENDING_UPSERT,
+    val isDeleted: Boolean = false,
+    val deletedAt: Long? = null,
+    val lastSyncedAt: Long = 0L,
+    val version: Long = 1L,
     val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = createdAt,
 )
 
 data class ReadingPreferences(

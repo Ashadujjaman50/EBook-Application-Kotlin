@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ashadujjaman.akhor.data.FolioContainer
+import com.ashadujjaman.akhor.data.sync.SyncOutcome
 import com.ashadujjaman.akhor.domain.model.ActiveInlineStyle
 import com.ashadujjaman.akhor.domain.model.BlockAlignment
 import com.ashadujjaman.akhor.domain.model.BlockType
@@ -13,6 +14,7 @@ import com.ashadujjaman.akhor.domain.model.Book
 import com.ashadujjaman.akhor.domain.model.ImageSize
 import com.ashadujjaman.akhor.domain.model.RichBlock
 import com.ashadujjaman.akhor.domain.model.RichContentUtils
+import com.ashadujjaman.akhor.domain.model.SyncStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,14 +23,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 enum class SaveStatus {
     SAVED,
     SAVING,
     UNSAVED,
+}
+
+enum class EditorCloudSyncState {
+    HIDDEN,
+    SYNCING,
+    SYNCED,
+    PENDING,
+    ERROR,
 }
 
 enum class EditorTargetType {
@@ -52,6 +64,8 @@ data class EditorUiState(
     val activeSectionSelection: TextRange = TextRange.Zero,
     val activeInlineStyle: ActiveInlineStyle = ActiveInlineStyle(),
     val saveStatus: SaveStatus = SaveStatus.SAVED,
+    val isCloudDocument: Boolean = false,
+    val cloudSyncState: EditorCloudSyncState = EditorCloudSyncState.HIDDEN,
     val wordCount: Int = 0,
     val characterCount: Int = 0,
     val canUndo: Boolean = false,
@@ -77,16 +91,30 @@ class EditorViewModel(
     private val undoStack = ArrayDeque<EditorSnapshot>()
     private val redoStack = ArrayDeque<EditorSnapshot>()
     private var autoSaveJob: Job? = null
+    private var liveSyncJob: Job? = null
+    private val detachedSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var editRevision: Long = 0L
     private var lastUndoPushTime: Long = 0L
 
     fun loadChapter(bookId: String, chapterId: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
+            val prefs = container.settingsRepository.preferencesFlow.first()
+            val signedInUid = prefs.authUser.uid.takeIf {
+                prefs.authUser.isSignedIn && it.isNotBlank() && it != "local_user"
+            }
             val book: Book? = container.bookRepository.getBookById(bookId)
             val chapter = container.chapterRepository.getChapterById(chapterId)
             if (chapter != null) {
                 undoStack.clear()
                 redoStack.clear()
+                val isCloud = signedInUid != null && book?.userId == signedInUid
+                val initialCloudState = when {
+                    !isCloud -> EditorCloudSyncState.HIDDEN
+                    book.syncStatus == SyncStatus.SYNCED && chapter.syncStatus == SyncStatus.SYNCED ->
+                        EditorCloudSyncState.SYNCED
+                    else -> EditorCloudSyncState.PENDING
+                }
                 val safeBlocks = if (chapter.blocks.isEmpty()) listOf(RichBlock.emptyParagraph()) else chapter.blocks
                 val firstTextBlock = safeBlocks.firstOrNull { it.type.isTextBlock } ?: safeBlocks.first()
                 val initialLocalSel = TextRange(firstTextBlock.text.length)
@@ -105,11 +133,16 @@ class EditorViewModel(
                     activeSectionAnchorBlockId = anchorId,
                     activeSectionSelection = sectionSel,
                     saveStatus = SaveStatus.SAVED,
+                    isCloudDocument = isCloud,
+                    cloudSyncState = initialCloudState,
                     wordCount = RichContentUtils.countWords(safeBlocks),
                     characterCount = RichContentUtils.countCharacters(safeBlocks),
                     chapterNumber = chapter.chapterNumber,
                 )
                 container.settingsRepository.setLastEdited(bookId, chapterId)
+                if (initialCloudState == EditorCloudSyncState.PENDING) {
+                    launchLiveSync(editRevision)
+                }
             } else {
                 _uiState.update { it.copy(isLoading = false) }
             }
@@ -119,10 +152,20 @@ class EditorViewModel(
     fun loadWritingEntry(entryId: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
+            val prefs = container.settingsRepository.preferencesFlow.first()
+            val signedInUid = prefs.authUser.uid.takeIf {
+                prefs.authUser.isSignedIn && it.isNotBlank() && it != "local_user"
+            }
             val entry = container.writingEntryRepository.getEntryById(entryId)
             if (entry != null) {
                 undoStack.clear()
                 redoStack.clear()
+                val isCloud = signedInUid != null && entry.userId == signedInUid
+                val initialCloudState = when {
+                    !isCloud -> EditorCloudSyncState.HIDDEN
+                    entry.syncStatus == SyncStatus.SYNCED -> EditorCloudSyncState.SYNCED
+                    else -> EditorCloudSyncState.PENDING
+                }
                 val safeBlocks = if (entry.blocks.isEmpty()) listOf(RichBlock.emptyParagraph()) else entry.blocks
                 val firstTextBlock = safeBlocks.firstOrNull { it.type.isTextBlock } ?: safeBlocks.first()
                 val initialLocalSel = TextRange(firstTextBlock.text.length)
@@ -140,9 +183,14 @@ class EditorViewModel(
                     activeSectionAnchorBlockId = anchorId,
                     activeSectionSelection = sectionSel,
                     saveStatus = SaveStatus.SAVED,
+                    isCloudDocument = isCloud,
+                    cloudSyncState = initialCloudState,
                     wordCount = RichContentUtils.countWords(safeBlocks),
                     characterCount = RichContentUtils.countCharacters(safeBlocks),
                 )
+                if (initialCloudState == EditorCloudSyncState.PENDING) {
+                    launchLiveSync(editRevision)
+                }
             } else {
                 _uiState.update { it.copy(isLoading = false) }
             }
@@ -151,7 +199,14 @@ class EditorViewModel(
 
     fun onDocumentTitleChange(newTitle: String) {
         pushUndoSnapshotIfNeeded(force = false)
-        _uiState.update { it.copy(documentTitle = newTitle, saveStatus = SaveStatus.UNSAVED) }
+        editRevision++
+        _uiState.update {
+            it.copy(
+                documentTitle = newTitle,
+                saveStatus = SaveStatus.UNSAVED,
+                cloudSyncState = if (it.isCloudDocument) EditorCloudSyncState.PENDING else EditorCloudSyncState.HIDDEN,
+            )
+        }
         scheduleAutoSave()
     }
 
@@ -736,22 +791,32 @@ class EditorViewModel(
 
     suspend fun importImageFromGallery(uri: Uri): String? {
         val state = _uiState.value
+        val uid = currentSignedInUidOrLocal()
         val asset = container.imageRepository.importFromUri(
             sourceUri = uri,
             bookId = state.bookId,
             chapterId = state.chapterId,
+            userId = uid,
         )
         return asset?.localUri
     }
 
     suspend fun importImageFromCameraFile(filePath: String): String? {
         val state = _uiState.value
+        val uid = currentSignedInUidOrLocal()
         val asset = container.imageRepository.registerExistingFile(
             filePath = filePath,
             bookId = state.bookId,
             chapterId = state.chapterId,
+            userId = uid,
         )
         return asset?.localUri
+    }
+
+    private suspend fun currentSignedInUidOrLocal(): String {
+        val prefs = container.settingsRepository.preferencesFlow.first()
+        return prefs.authUser.takeIf { it.isSignedIn && it.uid.isNotBlank() && it.uid != "local_user" }?.uid
+            ?: "local_user"
     }
 
     /**
@@ -850,51 +915,37 @@ class EditorViewModel(
         val prev = undoStack.removeLastOrNull() ?: return
         val current = _uiState.value
         redoStack.addLast(EditorSnapshot(current.documentTitle, current.blocks))
-        val active = prev.blocks.firstOrNull { it.id == current.activeBlockId } ?: prev.blocks.first()
-        val localSel = TextRange(active.text.length)
-        val (anchorId, sectionSel) = deriveSectionCursor(prev.blocks, active.id, localSel)
-        _uiState.update {
-            it.copy(
-                documentTitle = prev.documentTitle,
-                blocks = prev.blocks,
-                activeBlockId = active.id,
-                activeSelection = localSel,
-                activeSectionAnchorBlockId = anchorId,
-                activeSectionSelection = sectionSel,
-                focusRequestNonce = if (active.type.isTextBlock && active.id != current.activeBlockId) it.focusRequestNonce + 1L else it.focusRequestNonce,
-                externalSyncVersion = it.externalSyncVersion + 1,
-                wordCount = RichContentUtils.countWords(prev.blocks),
-                characterCount = RichContentUtils.countCharacters(prev.blocks),
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
-                saveStatus = SaveStatus.UNSAVED,
-            )
-        }
-        scheduleAutoSave()
+        applyHistorySnapshot(prev, current)
     }
 
     fun redo() {
         val next = redoStack.removeLastOrNull() ?: return
         val current = _uiState.value
         undoStack.addLast(EditorSnapshot(current.documentTitle, current.blocks))
-        val active = next.blocks.firstOrNull { it.id == current.activeBlockId } ?: next.blocks.first()
+        applyHistorySnapshot(next, current)
+    }
+
+    private fun applyHistorySnapshot(snapshot: EditorSnapshot, current: EditorUiState) {
+        val active = snapshot.blocks.firstOrNull { it.id == current.activeBlockId } ?: snapshot.blocks.first()
         val localSel = TextRange(active.text.length)
-        val (anchorId, sectionSel) = deriveSectionCursor(next.blocks, active.id, localSel)
+        val (anchorId, sectionSel) = deriveSectionCursor(snapshot.blocks, active.id, localSel)
+        editRevision++
         _uiState.update {
             it.copy(
-                documentTitle = next.documentTitle,
-                blocks = next.blocks,
+                documentTitle = snapshot.documentTitle,
+                blocks = snapshot.blocks,
                 activeBlockId = active.id,
                 activeSelection = localSel,
                 activeSectionAnchorBlockId = anchorId,
                 activeSectionSelection = sectionSel,
                 focusRequestNonce = if (active.type.isTextBlock && active.id != current.activeBlockId) it.focusRequestNonce + 1L else it.focusRequestNonce,
                 externalSyncVersion = it.externalSyncVersion + 1,
-                wordCount = RichContentUtils.countWords(next.blocks),
-                characterCount = RichContentUtils.countCharacters(next.blocks),
+                wordCount = RichContentUtils.countWords(snapshot.blocks),
+                characterCount = RichContentUtils.countCharacters(snapshot.blocks),
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 saveStatus = SaveStatus.UNSAVED,
+                cloudSyncState = if (it.isCloudDocument) EditorCloudSyncState.PENDING else EditorCloudSyncState.HIDDEN,
             )
         }
         scheduleAutoSave()
@@ -930,6 +981,7 @@ class EditorViewModel(
         } else {
             deriveSectionCursor(safeBlocks, resolvedActiveId, selection)
         }
+        editRevision++
         _uiState.update {
             it.copy(
                 blocks = safeBlocks,
@@ -946,6 +998,7 @@ class EditorViewModel(
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 saveStatus = SaveStatus.UNSAVED,
+                cloudSyncState = if (it.isCloudDocument) EditorCloudSyncState.PENDING else EditorCloudSyncState.HIDDEN,
             )
         }
         scheduleAutoSave()
@@ -1029,19 +1082,101 @@ class EditorViewModel(
         }
     }
 
+    fun syncCloudNow() {
+        val state = _uiState.value
+        if (state.isLoading || !state.isCloudDocument) return
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            if (_uiState.value.saveStatus != SaveStatus.SAVED) {
+                persistNow()
+            } else {
+                launchLiveSync(editRevision)
+            }
+        }
+    }
+
     suspend fun flushBeforeExit() {
         autoSaveJob?.cancel()
-        if (_uiState.value.saveStatus != SaveStatus.SAVED) {
-            persistNow()
+        val state = _uiState.value
+        if (state.isLoading) return
+        if (state.saveStatus != SaveStatus.SAVED) {
+            _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
+            saveStateToRepositories(state)
+            _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+        }
+        val latest = _uiState.value
+        if (latest.isCloudDocument && latest.cloudSyncState != EditorCloudSyncState.SYNCED) {
+            detachedSyncScope.launch {
+                val outcome = container.syncManager.syncNow()
+                if (outcome is SyncOutcome.Failure) {
+                    container.scheduleSyncIfSignedIn(true)
+                }
+            }
         }
     }
 
     private suspend fun persistNow() {
         val state = _uiState.value
         if (state.isLoading) return
+        val syncedRevision = editRevision
         _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
         saveStateToRepositories(state)
-        _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+        val latest = _uiState.value
+        val hasNewerEdits = editRevision != syncedRevision
+        _uiState.update {
+            it.copy(
+                saveStatus = if (hasNewerEdits) SaveStatus.UNSAVED else SaveStatus.SAVED,
+            )
+        }
+        if (!hasNewerEdits && latest.isCloudDocument) {
+            launchLiveSync(syncedRevision)
+        }
+    }
+
+    private fun launchLiveSync(revisionAtSyncStart: Long) {
+        if (!_uiState.value.isCloudDocument) return
+        liveSyncJob?.cancel()
+        liveSyncJob = viewModelScope.launch {
+            _uiState.update {
+                if (it.isCloudDocument) it.copy(cloudSyncState = EditorCloudSyncState.SYNCING) else it
+            }
+            val outcome = withContext(Dispatchers.IO) {
+                container.syncManager.syncNow()
+            }
+            val latestState = _uiState.value
+            if (!latestState.isCloudDocument) return@launch
+            val isStillCurrent = editRevision == revisionAtSyncStart && latestState.saveStatus == SaveStatus.SAVED
+            val nextCloudState = when (outcome) {
+                is SyncOutcome.SkippedGuest -> EditorCloudSyncState.HIDDEN
+                is SyncOutcome.Failure -> {
+                    container.scheduleSyncIfSignedIn(true)
+                    if (isStillCurrent) EditorCloudSyncState.ERROR else EditorCloudSyncState.PENDING
+                }
+                is SyncOutcome.Success -> {
+                    if (isStillCurrent && isDocumentSyncedInDb(latestState)) {
+                        EditorCloudSyncState.SYNCED
+                    } else {
+                        EditorCloudSyncState.PENDING
+                    }
+                }
+            }
+            _uiState.update {
+                if (it.isCloudDocument) it.copy(cloudSyncState = nextCloudState) else it
+            }
+        }
+    }
+
+    private suspend fun isDocumentSyncedInDb(state: EditorUiState): Boolean = withContext(Dispatchers.IO) {
+        when (state.targetType) {
+            EditorTargetType.CHAPTER -> {
+                val chId = state.chapterId ?: return@withContext false
+                container.chapterRepository.getChapterById(chId)?.syncStatus == SyncStatus.SYNCED
+            }
+            EditorTargetType.WRITING_ENTRY -> {
+                val eId = state.entryId ?: return@withContext false
+                container.writingEntryRepository.getEntryById(eId)?.syncStatus == SyncStatus.SYNCED
+            }
+        }
     }
 
     private suspend fun saveStateToRepositories(state: EditorUiState) {
@@ -1071,10 +1206,20 @@ class EditorViewModel(
     override fun onCleared() {
         super.onCleared()
         autoSaveJob?.cancel()
+        liveSyncJob?.cancel()
         val state = _uiState.value
-        if (!state.isLoading && state.saveStatus != SaveStatus.SAVED) {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                saveStateToRepositories(state)
+        val needsSync = state.isCloudDocument && state.cloudSyncState != EditorCloudSyncState.SYNCED
+        if (!state.isLoading && (state.saveStatus != SaveStatus.SAVED || needsSync)) {
+            detachedSyncScope.launch {
+                if (state.saveStatus != SaveStatus.SAVED) {
+                    saveStateToRepositories(state)
+                }
+                if (state.isCloudDocument) {
+                    val outcome = container.syncManager.syncNow()
+                    if (outcome is SyncOutcome.Failure) {
+                        container.scheduleSyncIfSignedIn(true)
+                    }
+                }
             }
         }
     }

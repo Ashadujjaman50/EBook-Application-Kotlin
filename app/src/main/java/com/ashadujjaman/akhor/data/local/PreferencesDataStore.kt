@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ashadujjaman.akhor.data.repository.SettingsRepository
@@ -23,7 +24,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
+import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 private val Context.folioDataStore: DataStore<Preferences> by preferencesDataStore(name = "folio_preferences")
 
@@ -53,6 +57,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         val LOCK_ENABLED = booleanPreferencesKey("lock_mode_enabled")
         val LOCK_PIN_HASH = stringPreferencesKey("lock_pin_hash")
         val SAMPLE_SEEDED = booleanPreferencesKey("sample_seeded_v1")
+        val PREFS_UPDATED_AT = longPreferencesKey("prefs_updated_at")
     }
 
     override val preferencesFlow: Flow<AppPreferences> = context.folioDataStore.data.map { prefs ->
@@ -84,6 +89,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
                 readingWidth = prefs[Keys.READING_WIDTH]?.let {
                     runCatching { ReadingWidthOption.valueOf(it) }.getOrNull()
                 } ?: ReadingWidthOption.COMFORTABLE,
+                updatedAt = prefs[Keys.PREFS_UPDATED_AT] ?: 0L,
             ),
             defaultLibrarySort = prefs[Keys.LIBRARY_SORT]?.let {
                 runCatching { LibrarySortOption.valueOf(it) }.getOrNull()
@@ -110,10 +116,13 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     }
 
     override suspend fun setAppThemeMode(mode: AppThemeMode) {
-        context.folioDataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
+        context.folioDataStore.edit {
+            it[Keys.APP_THEME_MODE] = mode.name
+            it[Keys.PREFS_UPDATED_AT] = System.currentTimeMillis()
+        }
     }
 
-    override suspend fun updateReadingPreferences(prefs: ReadingPreferences) {
+    override suspend fun updateReadingPreferences(prefs: ReadingPreferences, preserveTimestamp: Boolean) {
         context.folioDataStore.edit { store ->
             store[Keys.READING_THEME] = prefs.readingTheme.name
             store[Keys.READING_FONT] = prefs.fontFamily.name
@@ -121,21 +130,33 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
             store[Keys.READING_LINE_HEIGHT] = LineHeightOption.fromSpacingSp(prefs.lineSpacingSp).name
             store[Keys.READING_LINE_SPACING_SP] = prefs.lineSpacingSp.coerceIn(18f, 36f)
             store[Keys.READING_WIDTH] = prefs.readingWidth.name
+            store[Keys.PREFS_UPDATED_AT] = if (preserveTimestamp && prefs.updatedAt > 0L) {
+                prefs.updatedAt
+            } else {
+                System.currentTimeMillis()
+            }
         }
     }
 
     override suspend fun setDefaultLibrarySort(sort: LibrarySortOption) {
-        context.folioDataStore.edit { it[Keys.LIBRARY_SORT] = sort.name }
+        context.folioDataStore.edit {
+            it[Keys.LIBRARY_SORT] = sort.name
+            it[Keys.PREFS_UPDATED_AT] = System.currentTimeMillis()
+        }
     }
 
     override suspend fun setLibraryViewMode(mode: LibraryViewMode) {
-        context.folioDataStore.edit { it[Keys.LIBRARY_VIEW_MODE] = mode.name }
+        context.folioDataStore.edit {
+            it[Keys.LIBRARY_VIEW_MODE] = mode.name
+            it[Keys.PREFS_UPDATED_AT] = System.currentTimeMillis()
+        }
     }
 
     override suspend fun setLastRead(bookId: String, chapterId: String) {
         context.folioDataStore.edit {
             it[Keys.LAST_READ_BOOK_ID] = bookId
             it[Keys.LAST_READ_CHAPTER_ID] = chapterId
+            it[Keys.PREFS_UPDATED_AT] = System.currentTimeMillis()
         }
     }
 
@@ -143,6 +164,7 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         context.folioDataStore.edit {
             it[Keys.LAST_EDITED_BOOK_ID] = bookId
             it[Keys.LAST_EDITED_CHAPTER_ID] = chapterId
+            it[Keys.PREFS_UPDATED_AT] = System.currentTimeMillis()
         }
     }
 
@@ -207,24 +229,68 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
     override suspend fun setSampleSeeded(seeded: Boolean) {
         context.folioDataStore.edit { it[Keys.SAMPLE_SEEDED] = seeded }
     }
+
+    override suspend fun getLastSyncServerTime(uid: String): Long {
+        if (uid.isBlank() || uid == "local_user") return 0L
+        val key = longPreferencesKey("last_sync_server_time_$uid")
+        return context.folioDataStore.data.first()[key] ?: 0L
+    }
+
+    override suspend fun setLastSyncServerTime(uid: String, serverTime: Long) {
+        if (uid.isBlank() || uid == "local_user") return
+        val key = longPreferencesKey("last_sync_server_time_$uid")
+        context.folioDataStore.edit { it[key] = serverTime }
+    }
 }
 
 internal object PinHashUtils {
+    private const val PBKDF2_ITERATIONS = 65_536
+    private const val PBKDF2_KEY_BITS = 256
+    private const val PREFIX_SHA256 = "pbkdf2_sha256"
+    private const val PREFIX_SHA1 = "pbkdf2_sha1"
     private val random = SecureRandom()
 
     fun hashPin(pin: String): String {
         val salt = ByteArray(16).also { random.nextBytes(it) }
-        val digest = sha256(salt, pin)
-        return "${salt.toHex()}:${digest.toHex()}"
+        val (algoPrefix, algoName) = preferredPbkdf2Algorithm()
+        val digest = pbkdf2(salt, pin, PBKDF2_ITERATIONS, algoName)
+        return "$algoPrefix:$PBKDF2_ITERATIONS:${salt.toHex()}:${digest.toHex()}"
     }
 
     fun verifyPin(pin: String, stored: String): Boolean {
         val parts = stored.split(':')
+        if (parts.size == 4 && (parts[0] == PREFIX_SHA256 || parts[0] == PREFIX_SHA1)) {
+            val iterations = parts[1].toIntOrNull()?.takeIf { it in 10_000..500_000 } ?: return false
+            val salt = parts[2].hexToBytes() ?: return false
+            val expected = parts[3].hexToBytes() ?: return false
+            val algoName = if (parts[0] == PREFIX_SHA256) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
+            val actual = runCatching { pbkdf2(salt, pin, iterations, algoName) }.getOrNull() ?: return false
+            return MessageDigest.isEqual(expected, actual)
+        }
+        // Backward compatibility for legacy single-pass SHA-256 hashes (<salt>:<digest>)
         if (parts.size != 2) return false
         val salt = parts[0].hexToBytes() ?: return false
         val expected = parts[1].hexToBytes() ?: return false
         val actual = sha256(salt, pin)
         return MessageDigest.isEqual(expected, actual)
+    }
+
+    private fun preferredPbkdf2Algorithm(): Pair<String, String> {
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            PREFIX_SHA256 to "PBKDF2WithHmacSHA256"
+        } catch (_: NoSuchAlgorithmException) {
+            PREFIX_SHA1 to "PBKDF2WithHmacSHA1"
+        }
+    }
+
+    private fun pbkdf2(salt: ByteArray, pin: String, iterations: Int, algorithm: String): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, PBKDF2_KEY_BITS)
+        return try {
+            SecretKeyFactory.getInstance(algorithm).generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     private fun sha256(salt: ByteArray, pin: String): ByteArray {
