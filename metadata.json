@@ -1,6 +1,6 @@
 {
-  "name": "Folio",
-  "description": "A serene personal e-book library, rich-text writing studio, and distraction-free reader for novels, stories, poems, and private journals.",
+  "name": "AKHOR",
+  "description": "AKHOR (অক্ষর) — Your Stories. Your Private World. A calm Sage & Cream personal writing studio and private e-book library.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

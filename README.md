@@ -66,7 +66,7 @@ Folio follows a clean, modular **MVVM** architecture with separated domain model
 ### Project Structure
 
 ```text
-app/src/main/java/com/example/
+app/src/main/java/com/ashadujjaman/akhor/
 ├── MainActivity.kt                  # App entry point, adaptive navigation & SAF export/import launchers
 ├── data/
 │   ├── FolioContainer.kt            # Lightweight manual dependency container
