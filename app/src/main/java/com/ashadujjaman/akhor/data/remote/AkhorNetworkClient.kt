@@ -13,6 +13,8 @@ import java.util.concurrent.TimeUnit
 
 object AkhorNetworkClient {
 
+    const val PRODUCTION_API_BASE_URL = "https://fs1mdevn97ytaxa1kcqm7zdd.sin.prisma.build/"
+
     internal fun isEmulatorDevice(): Boolean {
         val brand = Build.BRAND.orEmpty()
         val device = Build.DEVICE.orEmpty()
@@ -40,17 +42,24 @@ object AkhorNetworkClient {
     fun resolveBaseUrl(
         isEmulator: Boolean = isEmulatorDevice(),
         configuredBaseUrl: String? = null,
+        isDebug: Boolean = BuildConfig.DEBUG,
     ): String {
         val raw = (configuredBaseUrl ?: runCatching {
             BuildConfig::class.java.getField("AKHOR_API_BASE_URL").get(null) as? String
         }.getOrNull())?.trim().orEmpty()
-        val effective = raw.ifBlank { "http://10.0.2.2:4000/" }
+        val effective = raw.ifBlank {
+            if (isDebug) "http://10.0.2.2:4000/" else PRODUCTION_API_BASE_URL
+        }
         val normalized = if (effective.endsWith("/")) effective else "$effective/"
-        if (BuildConfig.DEBUG && !isEmulator) {
-            val parsed = runCatching { URI(normalized) }.getOrNull()
-            if (parsed?.host == "10.0.2.2") {
-                return normalized.replaceFirst("://10.0.2.2", "://127.0.0.1")
-            }
+        val parsed = runCatching { URI(normalized) }.getOrNull()
+        val host = parsed?.host?.lowercase().orEmpty()
+
+        // Release APKs must never fall back to local dev hosts like 10.0.2.2 / 127.0.0.1 / localhost.
+        if (!isDebug && (host == "10.0.2.2" || host == "127.0.0.1" || host == "localhost" || host.isBlank())) {
+            return PRODUCTION_API_BASE_URL
+        }
+        if (isDebug && !isEmulator && host == "10.0.2.2") {
+            return normalized.replaceFirst("://10.0.2.2", "://127.0.0.1")
         }
         return normalized
     }
@@ -62,9 +71,9 @@ object AkhorNetworkClient {
         val moshi = Moshi.Builder().build()
 
         val clientBuilder = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
             .addInterceptor(AuthTokenInterceptor { forceRefresh ->
                 authRepository.getIdToken(forceRefresh)
             })

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import com.ashadujjaman.akhor.R
 import com.ashadujjaman.akhor.domain.model.AppPreferences
 import com.ashadujjaman.akhor.domain.model.AuthUser
@@ -1097,23 +1098,17 @@ class EditorViewModelAndUiTest {
             }
         }
 
-        @Suppress("DEPRECATION")
-        val fakeClipboard = object : androidx.compose.ui.platform.ClipboardManager {
-            private var stored: androidx.compose.ui.text.AnnotatedString? = null
-
-            override fun getText(): androidx.compose.ui.text.AnnotatedString? = stored
-
-            override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
-                stored = annotatedString
-            }
+        val nativeClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            nativeClipboard.clearPrimaryClip()
+        } else {
+            nativeClipboard.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
         }
 
         composeRule.setContent {
             AkhorTheme {
-                @Suppress("DEPRECATION")
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.ui.platform.LocalTextToolbar provides trackingPlatformToolbar,
-                    androidx.compose.ui.platform.LocalClipboardManager provides fakeClipboard,
                 ) {
                     com.ashadujjaman.akhor.ui.screens.WritingEditorScreen(
                         editorViewModel = vm,
@@ -1145,16 +1140,16 @@ class EditorViewModelAndUiTest {
         composeRule.onNodeWithText("Select All").assertIsDisplayed()
 
         // 2. Clicking Copy copies "Hello", unselects the text/handles, and closes the menu
-        composeRule.onNodeWithText("Copy").performClick()
+        composeRule.onNodeWithText("Copy").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
-        assertEquals("Hello", fakeClipboard.getText()?.text)
+        assertEquals("Hello", nativeClipboard.primaryClip?.getItemAt(0)?.text?.toString())
         assertTrue(vm.uiState.value.activeSectionSelection.collapsed)
         composeRule.onNodeWithTag("editor_selection_start_handle").assertDoesNotExist()
         composeRule.onNodeWithTag("editor_selection_end_handle").assertDoesNotExist()
         composeRule.onNodeWithTag("editor_selection_menu").assertDoesNotExist()
 
         // 3. Re-select text (with clipboard populated) -> Paste now appears; clicking Paste replaces text & closes menu
-        fakeClipboard.setText(androidx.compose.ui.text.AnnotatedString("Akhor"))
+        nativeClipboard.setPrimaryClip(android.content.ClipData.newPlainText("AKHOR", "Akhor"))
         composeRule.mainClock.advanceTimeBy(600L)
         composeRule.onNodeWithTag("editor_text_block_clip_blk1").performTouchInput {
             doubleClick(androidx.compose.ui.geometry.Offset(6f, 5f))

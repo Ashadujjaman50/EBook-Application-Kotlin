@@ -360,17 +360,34 @@ class FolioSyncManagerTest {
     fun `resolveBaseUrl keeps emulator host on emulator and rewrites 10_0_2_2 to loopback for USB real device`() {
         assertEquals(
             "http://10.0.2.2:4000/",
-            AkhorNetworkClient.resolveBaseUrl(isEmulator = true, configuredBaseUrl = "http://10.0.2.2:4000/"),
+            AkhorNetworkClient.resolveBaseUrl(
+                isEmulator = true,
+                configuredBaseUrl = "http://10.0.2.2:4000/",
+                isDebug = true,
+            ),
         )
         assertEquals(
             "http://127.0.0.1:4000/",
-            AkhorNetworkClient.resolveBaseUrl(isEmulator = false, configuredBaseUrl = "http://10.0.2.2:4000/"),
-        )
-        assertEquals(
-            "https://xir0p5pqmte2ujrm0y8vm3vm.sin.prisma.build/",
             AkhorNetworkClient.resolveBaseUrl(
                 isEmulator = false,
-                configuredBaseUrl = "https://xir0p5pqmte2ujrm0y8vm3vm.sin.prisma.build",
+                configuredBaseUrl = "http://10.0.2.2:4000/",
+                isDebug = true,
+            ),
+        )
+        assertEquals(
+            AkhorNetworkClient.PRODUCTION_API_BASE_URL,
+            AkhorNetworkClient.resolveBaseUrl(
+                isEmulator = false,
+                configuredBaseUrl = "http://10.0.2.2:4000/",
+                isDebug = false,
+            ),
+        )
+        assertEquals(
+            "https://fs1mdevn97ytaxa1kcqm7zdd.sin.prisma.build/",
+            AkhorNetworkClient.resolveBaseUrl(
+                isEmulator = false,
+                configuredBaseUrl = "https://fs1mdevn97ytaxa1kcqm7zdd.sin.prisma.build",
+                isDebug = false,
             ),
         )
     }

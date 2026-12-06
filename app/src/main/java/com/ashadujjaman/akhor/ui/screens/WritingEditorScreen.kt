@@ -1,6 +1,10 @@
 package com.ashadujjaman.akhor.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.text.Html
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -32,7 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,15 +91,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -105,7 +105,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -113,14 +113,11 @@ import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -132,7 +129,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ashadujjaman.akhor.data.local.LocalMediaManager
@@ -160,6 +156,7 @@ import com.mohamedrejeb.richeditor.ui.BasicRichTextEditor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -189,12 +186,12 @@ fun WritingEditorScreen(
                 when (item) {
                     is EditorCanvasItem.TextSection ->
                         item.anchorBlockId == uiState.activeSectionAnchorBlockId ||
-                            item.ranges.any { it.block.id == uiState.activeBlockId }
+                                item.ranges.any { it.block.id == uiState.activeBlockId }
                     is EditorCanvasItem.MediaBlock -> item.block.id == uiState.activeBlockId
                 }
             }
             if (itemIdx >= 0) {
-                val listItemIdx = itemIdx + 1 // offset 1 for editor_doc_title header item
+                val listItemIdx = itemIdx + 1
                 val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIdx }
                 if (!visible) {
                     listState.animateScrollToItem(listItemIdx)
@@ -261,544 +258,546 @@ fun WritingEditorScreen(
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (event.type == PointerEventType.Release &&
+                            event.changes.none { it.isConsumed }
+                        ) {
                             dismissSelectionMenuNonce++
                         }
                     }
                 }
             },
     ) {
-    Scaffold(
-        topBar = {
-            Surface(
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                TopAppBar(
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f, fill = false)) {
-                                Text(
-                                    text = uiState.bookTitle.ifBlank { "Writing Studio" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.textPrimary,
-                                    fontFamily = resolveEditorialFontFamily(
-                                        if (uiState.bookTitle.containsBengaliScript()) "NOTO_SERIF_BENGALI" else "LORA_SERIF",
-                                        uiState.bookTitle.containsBengaliScript(),
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                SaveStatusPill(status = uiState.saveStatus)
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = handleSafeBack,
-                            modifier = Modifier.testTag("editor_back_button"),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Save and go back", tint = colors.textPrimary)
-                        }
-                    },
-                    actions = {
-                        if (uiState.isCloudDocument && uiState.cloudSyncState != EditorCloudSyncState.HIDDEN) {
-                            EditorCloudSyncButton(
-                                state = uiState.cloudSyncState,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    flushAllRichSections()
-                                    editorViewModel.syncCloudNow()
-                                },
-                            )
-                        }
-                        if (uiState.targetType == EditorTargetType.CHAPTER &&
-                            uiState.bookId != null && uiState.chapterId != null && onOpenReader != null
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    flushAllRichSections()
-                                    scope.launch {
-                                        editorViewModel.flushBeforeExit()
-                                        onOpenReader(uiState.bookId!!, uiState.chapterId!!)
-                                    }
-                                },
-                                modifier = Modifier.testTag("editor_open_reader_button"),
+        Scaffold(
+            topBar = {
+                Surface(
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    TopAppBar(
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.MenuBook,
-                                    contentDescription = "Read chapter",
-                                    tint = colors.secondary,
-                                )
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
+                                    Text(
+                                        text = uiState.bookTitle.ifBlank { "Writing Studio" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.textPrimary,
+                                        fontFamily = resolveEditorialFontFamily(
+                                            if (uiState.bookTitle.containsBengaliScript()) "NOTO_SERIF_BENGALI" else "LORA_SERIF",
+                                            uiState.bookTitle.containsBengaliScript(),
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    SaveStatusPill(status = uiState.saveStatus)
+                                }
                             }
-                        }
-                        Box {
-                            IconButton(onClick = { showMoreMenu = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More editor options", tint = colors.textPrimary)
+                        },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = handleSafeBack,
+                                modifier = Modifier.testTag("editor_back_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Save and go back", tint = colors.textPrimary)
                             }
-                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Insert Inline Image") },
+                        },
+                        actions = {
+                            if (uiState.isCloudDocument && uiState.cloudSyncState != EditorCloudSyncState.HIDDEN) {
+                                EditorCloudSyncButton(
+                                    state = uiState.cloudSyncState,
                                     onClick = {
-                                        showMoreMenu = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         flushAllRichSections()
-                                        showInsertImageSheet = true
+                                        editorViewModel.syncCloudNow()
                                     },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Insert Divider") },
+                            }
+                            if (uiState.targetType == EditorTargetType.CHAPTER &&
+                                uiState.bookId != null && uiState.chapterId != null && onOpenReader != null
+                            ) {
+                                IconButton(
                                     onClick = {
-                                        showMoreMenu = false
                                         flushAllRichSections()
-                                        editorViewModel.insertDividerAtCursor()
+                                        scope.launch {
+                                            editorViewModel.flushBeforeExit()
+                                            onOpenReader(uiState.bookId!!, uiState.chapterId!!)
+                                        }
                                     },
-                                )
-                                if (uiState.isCloudDocument) {
+                                    modifier = Modifier.testTag("editor_open_reader_button"),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.MenuBook,
+                                        contentDescription = "Read chapter",
+                                        tint = colors.secondary,
+                                    )
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { showMoreMenu = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "More editor options", tint = colors.textPrimary)
+                                }
+                                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                                     DropdownMenuItem(
-                                        text = { Text("Sync to Cloud") },
+                                        text = { Text("Insert Inline Image") },
                                         onClick = {
                                             showMoreMenu = false
                                             flushAllRichSections()
-                                            editorViewModel.syncCloudNow()
+                                            showInsertImageSheet = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Insert Divider") },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            flushAllRichSections()
+                                            editorViewModel.insertDividerAtCursor()
+                                        },
+                                    )
+                                    if (uiState.isCloudDocument) {
+                                        DropdownMenuItem(
+                                            text = { Text("Sync to Cloud") },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                flushAllRichSections()
+                                                editorViewModel.syncCloudNow()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = colors.surface,
+                        ),
+                    )
+                }
+            },
+            bottomBar = {
+                if (!uiState.isLoading) {
+                    val curSpan = activeRichState?.currentSpanStyle
+                    val liveInlineStyle = if (curSpan != null) {
+                        ActiveInlineStyle(
+                            bold = curSpan.fontWeight == FontWeight.Bold || (curSpan.fontWeight?.weight ?: 0) >= 600,
+                            italic = curSpan.fontStyle == FontStyle.Italic,
+                            underline = curSpan.textDecoration?.contains(TextDecoration.Underline) == true,
+                            strikethrough = curSpan.textDecoration?.contains(TextDecoration.LineThrough) == true,
+                        )
+                    } else {
+                        uiState.activeInlineStyle
+                    }
+                    val liveBlockType = when {
+                        activeRichState?.isUnorderedList == true -> BlockType.BULLET_LIST
+                        activeRichState?.isOrderedList == true -> BlockType.ORDERED_LIST
+                        curSpan?.fontSize == 25.sp -> BlockType.HEADING_1
+                        curSpan?.fontSize == 21.sp -> BlockType.HEADING_2
+                        curSpan?.fontSize == 18.5.sp -> BlockType.HEADING_3
+                        else -> activeBlock?.type ?: BlockType.PARAGRAPH
+                    }
+                    val liveAlign = when (activeRichState?.currentParagraphStyle?.textAlign) {
+                        TextAlign.Center -> BlockAlignment.CENTER
+                        TextAlign.End -> BlockAlignment.RIGHT
+                        TextAlign.Justify -> BlockAlignment.JUSTIFY
+                        TextAlign.Start -> BlockAlignment.LEFT
+                        else -> activeBlock?.alignment ?: BlockAlignment.LEFT
+                    }
+
+                    WritingEditorToolbar(
+                        activeBlockType = liveBlockType,
+                        activeAlignment = liveAlign,
+                        activeFontKey = activeBlock?.fontFamilyKey ?: defaultFontKey,
+                        inlineStyle = liveInlineStyle,
+                        canUndo = uiState.canUndo,
+                        canRedo = uiState.canRedo,
+                        wordCount = uiState.wordCount,
+                        characterCount = uiState.characterCount,
+                        saveStatusLabel = saveStatusText,
+                        onUndo = {
+                            flushAllRichSections()
+                            editorViewModel.undo()
+                        },
+                        onRedo = {
+                            flushAllRichSections()
+                            editorViewModel.redo()
+                        },
+                        onToggleBold = {
+                            val st = activeRichState
+                            if (st != null) {
+                                st.toggleSpanStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.toggleBold()
+                            }
+                        },
+                        onToggleItalic = {
+                            val st = activeRichState
+                            if (st != null) {
+                                st.toggleSpanStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.toggleItalic()
+                            }
+                        },
+                        onToggleUnderline = {
+                            val st = activeRichState
+                            if (st != null) {
+                                st.toggleSpanStyle(SpanStyle(textDecoration = TextDecoration.Underline))
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.toggleUnderline()
+                            }
+                        },
+                        onToggleStrikethrough = {
+                            val st = activeRichState
+                            if (st != null) {
+                                st.toggleSpanStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.toggleStrikethrough()
+                            }
+                        },
+                        onSelectBlockType = { targetType ->
+                            val st = activeRichState
+                            if (st != null) {
+                                var syncedDirectly = false
+                                when (targetType) {
+                                    BlockType.BULLET_LIST -> st.toggleUnorderedList()
+                                    BlockType.ORDERED_LIST -> st.toggleOrderedList()
+                                    BlockType.HEADING_1 -> {
+                                        clearHeadingSpans(st)
+                                        st.toggleSpanStyle(SpanStyle(fontSize = 25.sp, fontWeight = FontWeight.SemiBold))
+                                    }
+                                    BlockType.HEADING_2 -> {
+                                        clearHeadingSpans(st)
+                                        st.toggleSpanStyle(SpanStyle(fontSize = 21.sp, fontWeight = FontWeight.SemiBold))
+                                    }
+                                    BlockType.HEADING_3 -> {
+                                        clearHeadingSpans(st)
+                                        st.toggleSpanStyle(SpanStyle(fontSize = 18.5.sp, fontWeight = FontWeight.Medium))
+                                    }
+                                    BlockType.BLOCKQUOTE -> {
+                                        flushAllRichSections()
+                                        editorViewModel.setActiveBlockType(BlockType.BLOCKQUOTE)
+                                        syncedDirectly = true
+                                    }
+                                    else -> {
+                                        clearHeadingSpans(st)
+                                        if (st.isUnorderedList) st.toggleUnorderedList()
+                                        if (st.isOrderedList) st.toggleOrderedList()
+                                        val currentActiveBlock = uiState.blocks.find { it.id == uiState.activeBlockId }
+                                        if (currentActiveBlock?.type == BlockType.BLOCKQUOTE) {
+                                            flushAllRichSections()
+                                            editorViewModel.setActiveBlockType(BlockType.PARAGRAPH)
+                                            syncedDirectly = true
+                                        }
+                                    }
+                                }
+                                if (!syncedDirectly) {
+                                    flushAllRichSections()
+                                }
+                            } else {
+                                editorViewModel.setActiveBlockType(targetType)
+                            }
+                        },
+                        onSelectAlignment = { align ->
+                            val st = activeRichState
+                            if (st != null) {
+                                val ta = when (align) {
+                                    BlockAlignment.CENTER -> TextAlign.Center
+                                    BlockAlignment.RIGHT -> TextAlign.End
+                                    BlockAlignment.JUSTIFY -> TextAlign.Justify
+                                    BlockAlignment.LEFT -> TextAlign.Start
+                                }
+                                st.toggleParagraphStyle(ParagraphStyle(textAlign = ta))
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.setActiveBlockAlignment(align)
+                            }
+                        },
+                        onSelectFont = { fontKey ->
+                            flushAllRichSections()
+                            editorViewModel.setActiveBlockFontFamily(fontKey)
+                        },
+                        onSelectTextColor = { hex ->
+                            val st = activeRichState
+                            if (st != null) {
+                                val prev = st.currentSpanStyle.color
+                                if (prev != Color.Unspecified) {
+                                    st.removeSpanStyle(SpanStyle(color = prev))
+                                }
+                                parseHexColorOrNull(hex)?.let { col ->
+                                    st.addSpanStyle(SpanStyle(color = col))
+                                }
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.setTextColor(hex)
+                            }
+                        },
+                        onSelectHighlightColor = { hex ->
+                            val st = activeRichState
+                            if (st != null) {
+                                val prev = st.currentSpanStyle.background
+                                if (prev != Color.Unspecified) {
+                                    st.removeSpanStyle(SpanStyle(background = prev))
+                                }
+                                parseHexColorOrNull(hex)?.let { bg ->
+                                    st.addSpanStyle(SpanStyle(background = bg))
+                                }
+                                flushAllRichSections()
+                            } else {
+                                editorViewModel.setHighlightColor(hex)
+                            }
+                        },
+                        onInsertImageClick = {
+                            flushAllRichSections()
+                            showInsertImageSheet = true
+                        },
+                        onInsertDividerClick = {
+                            flushAllRichSections()
+                            editorViewModel.insertDividerAtCursor()
+                        },
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .imePadding(),
+                    )
+                }
+            },
+            containerColor = colors.writingPaper,
+        ) { innerPadding ->
+            if (uiState.isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = colors.primary)
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.writingPaper)
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp)
+                            .testTag("editor_canvas"),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        item(key = "editor_doc_title") {
+                            val titleBengali = uiState.documentTitle.containsBengaliScript()
+                            val titleFont = resolveEditorialFontFamily(
+                                if (titleBengali) "NOTO_SERIF_BENGALI" else "PLAYFAIR_DISPLAY",
+                                titleBengali,
+                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (uiState.targetType == EditorTargetType.CHAPTER && !uiState.isContinuousBook) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = colors.softSurface,
+                                    ) {
+                                        Text(
+                                            text = "CHAPTER ${uiState.chapterNumber}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.primary,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.2.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+                                BasicTextField(
+                                    value = uiState.documentTitle,
+                                    onValueChange = { editorViewModel.onDocumentTitleChange(it) },
+                                    textStyle = TextStyle(
+                                        fontFamily = titleFont,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 27.sp,
+                                        lineHeight = 36.sp,
+                                        color = colors.textPrimary,
+                                    ),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    decorationBox = { inner ->
+                                        Box {
+                                            if (uiState.documentTitle.isEmpty()) {
+                                                Text(
+                                                    text = if (uiState.isContinuousBook) "Story Title" else "Chapter Title",
+                                                    fontFamily = titleFont,
+                                                    fontSize = 27.sp,
+                                                    color = colors.textSecondary.copy(alpha = 0.55f),
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("editor_chapter_title_input"),
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                HorizontalDivider(color = colors.border)
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                        }
+
+                        items(
+                            items = canvasItems,
+                            key = { item ->
+                                when (item) {
+                                    is EditorCanvasItem.TextSection -> "section_${item.anchorBlockId}"
+                                    is EditorCanvasItem.MediaBlock -> "media_${item.block.id}"
+                                }
+                            },
+                        ) { canvasItem ->
+                            when (canvasItem) {
+                                is EditorCanvasItem.MediaBlock -> {
+                                    val block = canvasItem.block
+                                    when (block.type) {
+                                        BlockType.IMAGE -> {
+                                            EditableInlineImageBlock(
+                                                block = block,
+                                                isSelected = uiState.selectedImageBlockId == block.id,
+                                                defaultFontKey = defaultFontKey,
+                                                onSelect = {
+                                                    editorViewModel.selectImageBlock(
+                                                        if (uiState.selectedImageBlockId == block.id) null else block.id
+                                                    )
+                                                },
+                                                onResize = { size -> editorViewModel.updateImageSize(block.id, size) },
+                                                onAlign = { align -> editorViewModel.updateImageAlignment(block.id, align) },
+                                                onEditCaption = { editingCaptionBlock = block },
+                                                onReplace = {
+                                                    replacingImageBlockId = block.id
+                                                    replacePhotoPicker.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                                onPreviewFullscreen = {
+                                                    block.imageUri?.let { uri ->
+                                                        fullscreenImage = uri to block.imageCaption
+                                                    }
+                                                },
+                                                onRemove = { editorViewModel.removeImageBlock(block.id) },
+                                            )
+                                        }
+
+                                        BlockType.DIVIDER -> {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center,
+                                            ) {
+                                                HorizontalDivider(modifier = Modifier.weight(1f), color = colors.border)
+                                                Text(
+                                                    text = "  ✦  ",
+                                                    color = colors.secondary,
+                                                    fontSize = 13.sp,
+                                                )
+                                                HorizontalDivider(modifier = Modifier.weight(1f), color = colors.border)
+                                                IconButton(
+                                                    onClick = { editorViewModel.deleteBlockOrMergeUp(block.id) },
+                                                    modifier = Modifier.size(32.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Close,
+                                                        contentDescription = "Remove divider",
+                                                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        else -> Unit
+                                    }
+                                }
+
+                                is EditorCanvasItem.TextSection -> {
+                                    val isActiveSection = uiState.activeSectionAnchorBlockId == canvasItem.anchorBlockId ||
+                                            canvasItem.ranges.any { it.block.id == uiState.activeBlockId }
+                                    RichComposeSectionEditor(
+                                        section = canvasItem,
+                                        isActive = isActiveSection,
+                                        focusRequestNonce = uiState.focusRequestNonce,
+                                        externalSyncVersion = uiState.externalSyncVersion,
+                                        defaultFontKey = defaultFontKey,
+                                        defaultLineSpacingSp = defaultLineSpacingSp,
+                                        dismissSelectionMenuNonce = dismissSelectionMenuNonce,
+                                        onRegisterState = { state, flushFn ->
+                                            sectionRichStates[canvasItem.anchorBlockId] = state
+                                            sectionFlushHandlers[canvasItem.anchorBlockId] = flushFn
+                                        },
+                                        onUnregisterState = {
+                                            sectionRichStates.remove(canvasItem.anchorBlockId)
+                                            sectionFlushHandlers.remove(canvasItem.anchorBlockId)
+                                        },
+                                        onFocused = { sel -> editorViewModel.onSectionFocused(canvasItem.anchorBlockId, sel) },
+                                        onSelectionChange = { sel -> editorViewModel.onSectionSelectionChange(canvasItem.anchorBlockId, sel) },
+                                        onSyncedBlocks = { updatedBlocks, sel ->
+                                            editorViewModel.onRichSectionSynced(canvasItem.anchorBlockId, updatedBlocks, sel)
+                                        },
+                                        onPasteHtml = { rawHtml ->
+                                            editorViewModel.pasteHtmlIntoSection(canvasItem.anchorBlockId, rawHtml)
+                                        },
+                                        onRemoveEmptyBlock = {
+                                            if (canvasItem.ranges.size == 1 && canvasItem.joinedText.isEmpty()) {
+                                                editorViewModel.deleteBlockOrMergeUp(canvasItem.anchorBlockId)
+                                            }
                                         },
                                     )
                                 }
                             }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = colors.surface,
-                    ),
-                )
-            }
-        },
-        bottomBar = {
-            if (!uiState.isLoading) {
-                val curSpan = activeRichState?.currentSpanStyle
-                val liveInlineStyle = if (curSpan != null) {
-                    ActiveInlineStyle(
-                        bold = curSpan.fontWeight == FontWeight.Bold || (curSpan.fontWeight?.weight ?: 0) >= 600,
-                        italic = curSpan.fontStyle == FontStyle.Italic,
-                        underline = curSpan.textDecoration?.contains(TextDecoration.Underline) == true,
-                        strikethrough = curSpan.textDecoration?.contains(TextDecoration.LineThrough) == true,
-                    )
-                } else {
-                    uiState.activeInlineStyle
-                }
-                val liveBlockType = when {
-                    activeRichState?.isUnorderedList == true -> BlockType.BULLET_LIST
-                    activeRichState?.isOrderedList == true -> BlockType.ORDERED_LIST
-                    curSpan?.fontSize == 25.sp -> BlockType.HEADING_1
-                    curSpan?.fontSize == 21.sp -> BlockType.HEADING_2
-                    curSpan?.fontSize == 18.5.sp -> BlockType.HEADING_3
-                    else -> activeBlock?.type ?: BlockType.PARAGRAPH
-                }
-                val liveAlign = when (activeRichState?.currentParagraphStyle?.textAlign) {
-                    TextAlign.Center -> BlockAlignment.CENTER
-                    TextAlign.End -> BlockAlignment.RIGHT
-                    TextAlign.Justify -> BlockAlignment.JUSTIFY
-                    TextAlign.Start -> BlockAlignment.LEFT
-                    else -> activeBlock?.alignment ?: BlockAlignment.LEFT
-                }
 
-                WritingEditorToolbar(
-                    activeBlockType = liveBlockType,
-                    activeAlignment = liveAlign,
-                    activeFontKey = activeBlock?.fontFamilyKey ?: defaultFontKey,
-                    inlineStyle = liveInlineStyle,
-                    canUndo = uiState.canUndo,
-                    canRedo = uiState.canRedo,
-                    wordCount = uiState.wordCount,
-                    characterCount = uiState.characterCount,
-                    saveStatusLabel = saveStatusText,
-                    onUndo = {
-                        flushAllRichSections()
-                        editorViewModel.undo()
-                    },
-                    onRedo = {
-                        flushAllRichSections()
-                        editorViewModel.redo()
-                    },
-                    onToggleBold = {
-                        val st = activeRichState
-                        if (st != null) {
-                            st.toggleSpanStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.toggleBold()
-                        }
-                    },
-                    onToggleItalic = {
-                        val st = activeRichState
-                        if (st != null) {
-                            st.toggleSpanStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.toggleItalic()
-                        }
-                    },
-                    onToggleUnderline = {
-                        val st = activeRichState
-                        if (st != null) {
-                            st.toggleSpanStyle(SpanStyle(textDecoration = TextDecoration.Underline))
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.toggleUnderline()
-                        }
-                    },
-                    onToggleStrikethrough = {
-                        val st = activeRichState
-                        if (st != null) {
-                            st.toggleSpanStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.toggleStrikethrough()
-                        }
-                    },
-                    onSelectBlockType = { targetType ->
-                        val st = activeRichState
-                        if (st != null) {
-                            var syncedDirectly = false
-                            when (targetType) {
-                                BlockType.BULLET_LIST -> st.toggleUnorderedList()
-                                BlockType.ORDERED_LIST -> st.toggleOrderedList()
-                                BlockType.HEADING_1 -> {
-                                    clearHeadingSpans(st)
-                                    st.toggleSpanStyle(SpanStyle(fontSize = 25.sp, fontWeight = FontWeight.SemiBold))
-                                }
-                                BlockType.HEADING_2 -> {
-                                    clearHeadingSpans(st)
-                                    st.toggleSpanStyle(SpanStyle(fontSize = 21.sp, fontWeight = FontWeight.SemiBold))
-                                }
-                                BlockType.HEADING_3 -> {
-                                    clearHeadingSpans(st)
-                                    st.toggleSpanStyle(SpanStyle(fontSize = 18.5.sp, fontWeight = FontWeight.Medium))
-                                }
-                                BlockType.BLOCKQUOTE -> {
-                                    flushAllRichSections()
-                                    editorViewModel.setActiveBlockType(BlockType.BLOCKQUOTE)
-                                    syncedDirectly = true
-                                }
-                                else -> {
-                                    clearHeadingSpans(st)
-                                    if (st.isUnorderedList) st.toggleUnorderedList()
-                                    if (st.isOrderedList) st.toggleOrderedList()
-                                    val activeBlock = uiState.blocks.find { it.id == uiState.activeBlockId }
-                                    if (activeBlock?.type == BlockType.BLOCKQUOTE) {
-                                        flushAllRichSections()
-                                        editorViewModel.setActiveBlockType(BlockType.PARAGRAPH)
-                                        syncedDirectly = true
-                                    }
-                                }
-                            }
-                            if (!syncedDirectly) {
-                                flushAllRichSections()
-                            }
-                        } else {
-                            editorViewModel.setActiveBlockType(targetType)
-                        }
-                    },
-                    onSelectAlignment = { align ->
-                        val st = activeRichState
-                        if (st != null) {
-                            val ta = when (align) {
-                                BlockAlignment.CENTER -> TextAlign.Center
-                                BlockAlignment.RIGHT -> TextAlign.End
-                                BlockAlignment.JUSTIFY -> TextAlign.Justify
-                                BlockAlignment.LEFT -> TextAlign.Start
-                            }
-                            st.toggleParagraphStyle(ParagraphStyle(textAlign = ta))
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.setActiveBlockAlignment(align)
-                        }
-                    },
-                    onSelectFont = { fontKey ->
-                        flushAllRichSections()
-                        editorViewModel.setActiveBlockFontFamily(fontKey)
-                    },
-                    onSelectTextColor = { hex ->
-                        val st = activeRichState
-                        if (st != null) {
-                            val prev = st.currentSpanStyle.color
-                            if (prev != Color.Unspecified) {
-                                st.removeSpanStyle(SpanStyle(color = prev))
-                            }
-                            parseHexColorOrNull(hex)?.let { col ->
-                                st.addSpanStyle(SpanStyle(color = col))
-                            }
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.setTextColor(hex)
-                        }
-                    },
-                    onSelectHighlightColor = { hex ->
-                        val st = activeRichState
-                        if (st != null) {
-                            val prev = st.currentSpanStyle.background
-                            if (prev != Color.Unspecified) {
-                                st.removeSpanStyle(SpanStyle(background = prev))
-                            }
-                            parseHexColorOrNull(hex)?.let { bg ->
-                                st.addSpanStyle(SpanStyle(background = bg))
-                            }
-                            flushAllRichSections()
-                        } else {
-                            editorViewModel.setHighlightColor(hex)
-                        }
-                    },
-                    onInsertImageClick = {
-                        flushAllRichSections()
-                        showInsertImageSheet = true
-                    },
-                    onInsertDividerClick = {
-                        flushAllRichSections()
-                        editorViewModel.insertDividerAtCursor()
-                    },
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .imePadding(),
-                )
-            }
-        },
-        containerColor = colors.writingPaper,
-    ) { innerPadding ->
-        if (uiState.isLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = colors.primary)
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(colors.writingPaper)
-                    .padding(innerPadding),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 680.dp)
-                        .testTag("editor_canvas"),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // Chapter / Story / Entry Editable Title Header
-                    item(key = "editor_doc_title") {
-                        val titleBengali = uiState.documentTitle.containsBengaliScript()
-                        val titleFont = resolveEditorialFontFamily(
-                            if (titleBengali) "NOTO_SERIF_BENGALI" else "PLAYFAIR_DISPLAY",
-                            titleBengali,
-                        )
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            if (uiState.targetType == EditorTargetType.CHAPTER && !uiState.isContinuousBook) {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = colors.softSurface,
-                                ) {
-                                    Text(
-                                        text = "CHAPTER ${uiState.chapterNumber}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.primary,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.2.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                            BasicTextField(
-                                value = uiState.documentTitle,
-                                onValueChange = { editorViewModel.onDocumentTitleChange(it) },
-                                textStyle = TextStyle(
-                                    fontFamily = titleFont,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 27.sp,
-                                    lineHeight = 36.sp,
-                                    color = colors.textPrimary,
-                                ),
-                                cursorBrush = SolidColor(colors.primary),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (uiState.documentTitle.isEmpty()) {
-                                            Text(
-                                                text = if (uiState.isContinuousBook) "Story Title" else "Chapter Title",
-                                                fontFamily = titleFont,
-                                                fontSize = 27.sp,
-                                                color = colors.textSecondary.copy(alpha = 0.55f),
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
+                        item(key = "editor_bottom_spacer") {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("editor_chapter_title_input"),
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            HorizontalDivider(color = colors.border)
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                    }
-
-                    // Seamless multi-paragraph note editor sections interleaved with Inline Images & Dividers
-                    items(
-                        items = canvasItems,
-                        key = { item ->
-                            when (item) {
-                                is EditorCanvasItem.TextSection -> "section_${item.anchorBlockId}"
-                                is EditorCanvasItem.MediaBlock -> "media_${item.block.id}"
-                            }
-                        },
-                    ) { canvasItem ->
-                        when (canvasItem) {
-                            is EditorCanvasItem.MediaBlock -> {
-                                val block = canvasItem.block
-                                when (block.type) {
-                                    BlockType.IMAGE -> {
-                                        EditableInlineImageBlock(
-                                            block = block,
-                                            isSelected = uiState.selectedImageBlockId == block.id,
-                                            defaultFontKey = defaultFontKey,
-                                            onSelect = {
-                                                editorViewModel.selectImageBlock(
-                                                    if (uiState.selectedImageBlockId == block.id) null else block.id
-                                                )
-                                            },
-                                            onResize = { size -> editorViewModel.updateImageSize(block.id, size) },
-                                            onAlign = { align -> editorViewModel.updateImageAlignment(block.id, align) },
-                                            onEditCaption = { editingCaptionBlock = block },
-                                            onReplace = {
-                                                replacingImageBlockId = block.id
-                                                replacePhotoPicker.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
-                                            onPreviewFullscreen = {
-                                                block.imageUri?.let { uri ->
-                                                    fullscreenImage = uri to block.imageCaption
-                                                }
-                                            },
-                                            onRemove = { editorViewModel.removeImageBlock(block.id) },
-                                        )
-                                    }
-
-                                    BlockType.DIVIDER -> {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                        ) {
-                                            HorizontalDivider(modifier = Modifier.weight(1f), color = colors.border)
-                                            Text(
-                                                text = "  ✦  ",
-                                                color = colors.secondary,
-                                                fontSize = 13.sp,
-                                            )
-                                            HorizontalDivider(modifier = Modifier.weight(1f), color = colors.border)
-                                            IconButton(
-                                                onClick = { editorViewModel.deleteBlockOrMergeUp(block.id) },
-                                                modifier = Modifier.size(32.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.Close,
-                                                    contentDescription = "Remove divider",
-                                                    tint = colors.textSecondary.copy(alpha = 0.6f),
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    else -> Unit
+                                    .padding(top = 14.dp, bottom = 72.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        flushAllRichSections()
+                                        editorViewModel.appendParagraphAtEnd()
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Add Paragraph")
                                 }
-                            }
-
-                            is EditorCanvasItem.TextSection -> {
-                                val isActiveSection = uiState.activeSectionAnchorBlockId == canvasItem.anchorBlockId ||
-                                    canvasItem.ranges.any { it.block.id == uiState.activeBlockId }
-                                RichComposeSectionEditor(
-                                    section = canvasItem,
-                                    isActive = isActiveSection,
-                                    focusRequestNonce = uiState.focusRequestNonce,
-                                    externalSyncVersion = uiState.externalSyncVersion,
-                                    defaultFontKey = defaultFontKey,
-                                    defaultLineSpacingSp = defaultLineSpacingSp,
-                                    dismissSelectionMenuNonce = dismissSelectionMenuNonce,
-                                    onRegisterState = { state, flushFn ->
-                                        sectionRichStates[canvasItem.anchorBlockId] = state
-                                        sectionFlushHandlers[canvasItem.anchorBlockId] = flushFn
+                                TextButton(
+                                    onClick = {
+                                        flushAllRichSections()
+                                        showInsertImageSheet = true
                                     },
-                                    onUnregisterState = {
-                                        sectionRichStates.remove(canvasItem.anchorBlockId)
-                                        sectionFlushHandlers.remove(canvasItem.anchorBlockId)
-                                    },
-                                    onFocused = { sel -> editorViewModel.onSectionFocused(canvasItem.anchorBlockId, sel) },
-                                    onSelectionChange = { sel -> editorViewModel.onSectionSelectionChange(canvasItem.anchorBlockId, sel) },
-                                    onSyncedBlocks = { updatedBlocks, sel ->
-                                        editorViewModel.onRichSectionSynced(canvasItem.anchorBlockId, updatedBlocks, sel)
-                                    },
-                                    onRemoveEmptyBlock = {
-                                        if (canvasItem.ranges.size == 1 && canvasItem.joinedText.isEmpty()) {
-                                            editorViewModel.deleteBlockOrMergeUp(canvasItem.anchorBlockId)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    // Quiet Add Paragraph / Insert Image bottom actions
-                    item(key = "editor_bottom_spacer") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 14.dp, bottom = 72.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    flushAllRichSections()
-                                    editorViewModel.appendParagraphAtEnd()
-                                },
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Add Paragraph")
-                            }
-                            TextButton(
-                                onClick = {
-                                    flushAllRichSections()
-                                    showInsertImageSheet = true
-                                },
-                            ) {
-                                Icon(
-                                    Icons.Rounded.PhotoLibrary,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Insert Image", color = colors.primary)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Insert Image", color = colors.primary)
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 
     if (showInsertImageSheet) {
@@ -879,12 +878,18 @@ private fun RichComposeSectionEditor(
     onFocused: (TextRange) -> Unit,
     onSelectionChange: (TextRange) -> Unit,
     onSyncedBlocks: (List<RichBlock>, TextRange) -> Unit,
+    onPasteHtml: (String) -> Unit,
     onRemoveEmptyBlock: () -> Unit,
 ) {
     val colors = AkhorTheme.colors
+    val context = LocalContext.current
     val richState = rememberRichTextState()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    val nativeClipboard = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
 
     var textLayoutResult by remember(section.anchorBlockId) { mutableStateOf<TextLayoutResult?>(null) }
     var lastLoadedSyncVersion by remember(section.anchorBlockId) { mutableIntStateOf(-1) }
@@ -897,12 +902,15 @@ private fun RichComposeSectionEditor(
     val latestBlocks by rememberUpdatedState(section.ranges.map { it.block })
     val latestOnSynced by rememberUpdatedState(onSyncedBlocks)
     val latestOnSelectionChange by rememberUpdatedState(onSelectionChange)
+    val latestOnPasteHtml by rememberUpdatedState(onPasteHtml)
 
     val flushSection: () -> Unit = {
         val currentHtml = richState.toHtml()
         if (currentHtml != lastSyncedHtml) {
             lastSyncedHtml = currentHtml
-            val parsed = RichEditorHtmlBridge.htmlToBlocks(currentHtml, latestBlocks)
+            val cleanHtml = sanitizeAndDecodeHtml(currentHtml)
+            val parsed = RichEditorHtmlBridge.htmlToBlocks(cleanHtml, latestBlocks)
+                .map { decodeBlockEntities(it) }
             latestOnSynced(parsed, richState.selection)
         }
     }
@@ -923,7 +931,8 @@ private fun RichComposeSectionEditor(
 
     LaunchedEffect(section.anchorBlockId, externalSyncVersion) {
         if (lastLoadedSyncVersion != externalSyncVersion) {
-            val html = RichEditorHtmlBridge.blocksToHtml(latestBlocks)
+            val decodedBlocks = latestBlocks.map { decodeBlockEntities(it) }
+            val html = RichEditorHtmlBridge.blocksToHtml(decodedBlocks)
             richState.setHtml(html)
             lastSyncedHtml = richState.toHtml()
             lastLoadedSyncVersion = externalSyncVersion
@@ -972,8 +981,6 @@ private fun RichComposeSectionEditor(
     val hasBengali = plainText.containsBengaliScript()
     val leadFont = resolveEditorialFontFamily(leadBlock.fontFamilyKey ?: defaultFontKey, hasBengali)
     val density = LocalDensity.current
-    @Suppress("DEPRECATION")
-    val clipboardManager = LocalClipboardManager.current
 
     val offsetMapping = remember(plainText, textLayoutResult?.layoutInput?.text?.text) {
         val visTxt = textLayoutResult?.layoutInput?.text?.text ?: plainText
@@ -993,9 +1000,6 @@ private fun RichComposeSectionEditor(
         backgroundColor = colors.primary.copy(alpha = 0.28f),
     )
 
-    // Filter out PressInteraction.Press from BasicRichTextEditor's internal collector so
-    // richeditor-compose's lineCount vs richParagraphList.size workaround cannot drop cursor
-    // taps or cursor drags on wrapped lines (Line 2, Line 3, etc.) inside a paragraph.
     val editorInteractionSource = remember {
         val delegate = MutableInteractionSource()
         object : MutableInteractionSource by delegate {
@@ -1015,8 +1019,6 @@ private fun RichComposeSectionEditor(
         }
     }
 
-    // Intercept BasicTextField's TextToolbar requests so Android's system floating ActionMode
-    // toolbar never duplicates or overlaps AKHOR's custom selection/clipboard menu.
     val customTextToolbar = remember(section.anchorBlockId) {
         object : TextToolbar {
             override var status: TextToolbarStatus = TextToolbarStatus.Hidden
@@ -1140,8 +1142,8 @@ private fun RichComposeSectionEditor(
                                                 val now = c.uptimeMillis
                                                 val pos = c.position
                                                 val isDoubleTap = lastTapUpTimeMs > 0L &&
-                                                    (now - lastTapUpTimeMs) in 1L..doubleTapMaxDelayMs &&
-                                                    (pos - lastTapUpPos).getDistance() <= doubleTapSlopPx
+                                                        (now - lastTapUpTimeMs) in 1L..doubleTapMaxDelayMs &&
+                                                        (pos - lastTapUpPos).getDistance() <= doubleTapSlopPx
                                                 if (isDoubleTap) {
                                                     val layout = textLayoutResult
                                                     val currentTxt = richState.annotatedString.text
@@ -1180,7 +1182,7 @@ private fun RichComposeSectionEditor(
                 )
             }
 
-            // Dual Start & End Text Selection Handles + Quick Copy/Cut/Select All Menu
+            // Dual Start & End Text Selection Handles
             val layout = textLayoutResult
             if (isActive && !richState.selection.collapsed && layout != null && layout.lineCount > 0) {
                 val maxOrig = plainText.length
@@ -1204,7 +1206,6 @@ private fun RichComposeSectionEditor(
                     val tipStartPadPx = with(density) { 8.dp.roundToPx() }
                     val tipTopPadPx = with(density) { 2.dp.roundToPx() }
 
-                    // Start Handle (Point anchored at startRect.left, startRect.bottom)
                     SelectionPointHandle(
                         isStart = true,
                         handleColor = colors.primary,
@@ -1243,7 +1244,6 @@ private fun RichComposeSectionEditor(
                             .testTag("editor_selection_start_handle"),
                     )
 
-                    // End Handle (Point anchored at endRect.left, endRect.bottom)
                     SelectionPointHandle(
                         isStart = false,
                         handleColor = colors.primary,
@@ -1284,16 +1284,19 @@ private fun RichComposeSectionEditor(
                 }
             }
 
-            // Compact Floating Selection & Clipboard Menu (AKHOR custom menu; system ActionMode suppressed)
+            // Compact Floating Selection & Clipboard Menu
             if (isActive && isSelectionMenuVisible && layout != null && layout.lineCount > 0) {
                 val maxOrig = plainText.length
                 val maxVis = layout.layoutInput.text.length
                 val selMin = richState.selection.min.coerceIn(0, maxOrig)
                 val selMax = richState.selection.max.coerceIn(selMin, maxOrig)
                 val hasSelection = !richState.selection.collapsed && selMax > selMin
-                @Suppress("DEPRECATION")
-                val clipText = clipboardManager.getText()?.text?.takeIf { it.isNotEmpty() }
-                val canPaste = clipText != null || toolbarCallbacks?.onPasteRequested != null
+
+                val clipItem = nativeClipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                val clipHtml = clipItem?.htmlText?.takeIf { it.isNotBlank() }
+                val clipPlain = clipItem?.coerceToText(context)?.toString()?.takeIf { it.isNotEmpty() }
+
+                val canPaste = clipHtml != null || clipPlain != null || toolbarCallbacks?.onPasteRequested != null
                 val canSelectAll = hasSelection || (plainText.isNotEmpty() && toolbarCallbacks?.onSelectAllRequested != null)
 
                 if (hasSelection || canPaste || canSelectAll) {
@@ -1325,7 +1328,8 @@ private fun RichComposeSectionEditor(
                         onDismissRequest = closeSelectionMenu,
                         onCopy = if (hasSelection) {
                             {
-                                clipboardManager.setText(AnnotatedString(plainText.substring(selMin, selMax)))
+                                val selectedStr = plainText.substring(selMin, selMax)
+                                nativeClipboard.setPrimaryClip(ClipData.newPlainText("AKHOR", selectedStr))
                                 val collapsed = TextRange(selMax)
                                 richState.selection = collapsed
                                 latestOnSelectionChange(collapsed)
@@ -1336,11 +1340,16 @@ private fun RichComposeSectionEditor(
                         },
                         onPaste = if (showPaste) {
                             {
-                                if (clipText != null) {
+                                if (clipHtml != null) {
+                                    // Flush current typing first so nothing is lost before merging rich HTML
+                                    flushSection()
+                                    val normalizedHtml = normalizeExternalRichHtml(clipHtml)
+                                    latestOnPasteHtml(normalizedHtml)
+                                } else if (clipPlain != null) {
                                     if (hasSelection) {
-                                        richState.replaceSelectedText(clipText)
+                                        richState.replaceSelectedText(clipPlain)
                                     } else {
-                                        richState.addTextAfterSelection(clipText)
+                                        richState.addTextAfterSelection(clipPlain)
                                     }
                                     flushSection()
                                     latestOnSelectionChange(richState.selection)
@@ -1354,7 +1363,8 @@ private fun RichComposeSectionEditor(
                         },
                         onCut = if (hasSelection) {
                             {
-                                clipboardManager.setText(AnnotatedString(plainText.substring(selMin, selMax)))
+                                val selectedStr = plainText.substring(selMin, selMax)
+                                nativeClipboard.setPrimaryClip(ClipData.newPlainText("AKHOR", selectedStr))
                                 richState.removeSelectedText()
                                 flushSection()
                                 latestOnSelectionChange(richState.selection)
@@ -1393,6 +1403,102 @@ private fun RichComposeSectionEditor(
             }
         }
     }
+}
+
+/**
+ * Normalizes Google Docs / WebView HTML styles into standard semantic HTML tags
+ * (<b>, <i>, <u>, <s>, <mark>, <ul>, <ol>) and decodes HTML5 entities like &lpar;, &rpar;, &colon;.
+ */
+private fun normalizeExternalRichHtml(rawHtml: String): String {
+    var html = rawHtml
+        .replace(Regex("(?is)<style.*?>.*?</style>"), "")
+        .replace(Regex("(?is)<meta[^>]*>"), "")
+        .replace(Regex("(?is)<!--.*?-->"), "")
+
+    // Convert Google Docs inline CSS spans into standard tags
+    val spanRegex = Regex("(?is)<span\\b([^>]*)>(.*?)</span>")
+    var previous: String
+    do {
+        previous = html
+        html = spanRegex.replace(html) { match ->
+            val attrs = match.groupValues[1]
+            var inner = match.groupValues[2]
+            val styleMatch = Regex("(?i)style\\s*=\\s*[\"']([^\"']*)[\"']").find(attrs)
+            val style = styleMatch?.groupValues?.get(1)?.lowercase() ?: ""
+
+            if (style.contains("font-weight:700") || style.contains("font-weight: 700") ||
+                style.contains("font-weight:bold") || style.contains("font-weight: bold")
+            ) {
+                inner = "<b>$inner</b>"
+            }
+            if (style.contains("font-style:italic") || style.contains("font-style: italic")) {
+                inner = "<i>$inner</i>"
+            }
+            if (style.contains("underline")) {
+                inner = "<u>$inner</u>"
+            }
+            if (style.contains("line-through")) {
+                inner = "<s>$inner</s>"
+            }
+            val bgMatch = Regex("background-color\\s*:\\s*([^;\"']+)").find(style)
+            val bgVal = bgMatch?.groupValues?.get(1)?.trim()
+            if (!bgVal.isNullOrBlank() && bgVal != "transparent" && bgVal != "rgb(255, 255, 255)" && bgVal != "#ffffff") {
+                inner = "<span style=\"background-color:$bgVal;\">$inner</span>"
+            }
+            inner
+        }
+    } while (html != previous)
+
+    // Unwrap <p> inside <li> so list items parse cleanly
+    html = html.replace(Regex("(?is)<li[^>]*>\\s*<p[^>]*>(.*?)</p>\\s*</li>"), "<li>$1</li>")
+
+    return sanitizeAndDecodeHtml(html)
+}
+
+/**
+ * Replaces HTML5 named entities (&lpar;, &rpar;, &colon;, &nbsp;, etc.) that richeditor-compose
+ * emits or external clipboards contain, while keeping HTML tags intact.
+ */
+private fun sanitizeAndDecodeHtml(html: String): String {
+    return html
+        .replace("&lpar;", "(")
+        .replace("&rpar;", ")")
+        .replace("&colon;", ":")
+        .replace("&semi;", ";")
+        .replace("&comma;", ",")
+        .replace("&excl;", "!")
+        .replace("&quest;", "?")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&nbsp;", " ")
+        .replace("&#40;", "(")
+        .replace("&#41;", ")")
+        .replace("&#58;", ":")
+}
+
+private fun decodeEntityString(text: String): String {
+    if (!text.contains('&')) return text
+    val preDecoded = sanitizeAndDecodeHtml(text)
+    return if (preDecoded.contains('&')) {
+        Html.fromHtml(preDecoded.replace("\n", "<br>"), Html.FROM_HTML_MODE_LEGACY)
+            .toString()
+            .replace('\u00A0', ' ')
+    } else {
+        preDecoded
+    }
+}
+
+private fun decodeBlockEntities(block: RichBlock): RichBlock {
+    val cleanText = decodeEntityString(block.text)
+    if (cleanText == block.text) return block
+    // Clamp span bounds safely after entity decoding shrinks string length
+    val maxLen = cleanText.length
+    val safeSpans = block.spans.mapNotNull { span ->
+        val s = span.start.coerceIn(0, maxLen)
+        val e = span.end.coerceIn(s, maxLen)
+        if (e > s) span.copy(start = s, end = e) else null
+    }
+    return block.copy(text = cleanText, spans = safeSpans)
 }
 
 @Composable
@@ -1798,5 +1904,3 @@ private fun SaveStatusPill(status: SaveStatus) {
         }
     }
 }
-
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
