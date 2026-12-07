@@ -9,6 +9,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatAlignJustify
 import androidx.compose.material.icons.rounded.FormatBold
@@ -48,7 +50,9 @@ import androidx.compose.material.icons.rounded.HorizontalRule
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -72,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +94,8 @@ import com.ashadujjaman.akhor.domain.model.ImageSize
 import com.ashadujjaman.akhor.domain.model.ReadingFontOption
 import com.ashadujjaman.akhor.ui.components.ImageCustomizerDialog
 import com.ashadujjaman.akhor.ui.components.MediaFolderPickerSection
+import com.ashadujjaman.akhor.ui.components.defaultStoryDateLabel
+import com.ashadujjaman.akhor.ui.components.defaultUploadDateTimeLabel
 import com.ashadujjaman.akhor.ui.theme.AkhorTheme
 import kotlinx.coroutines.launch
 import com.ashadujjaman.akhor.ui.theme.EditorHighlightSwatches
@@ -571,6 +578,7 @@ private fun ColorSwatchDot(
 fun InsertImagePreviewSheet(
     mediaManager: LocalMediaManager,
     uploadImages: List<ImageAsset> = emptyList(),
+    storyTitle: String = "",
     onSaveCustomizedUploadImage: (suspend (Bitmap, String) -> ImageAsset?)? = null,
     onImportGalleryUri: (Uri, (String?) -> Unit) -> Unit,
     onImportCameraFile: (String, (String?) -> Unit) -> Unit,
@@ -589,13 +597,23 @@ fun InsertImagePreviewSheet(
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var cameraPermissionMessage by remember { mutableStateOf<String?>(null) }
     var customizerSourceUri by remember { mutableStateOf<String?>(null) }
+    var isDirectUploadCustomize by remember { mutableStateOf(false) }
+    var pendingCustomizedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingCustomizedLabel by remember { mutableStateOf<String?>(null) }
+    var saveToUploadOnInsert by remember { mutableStateOf(false) }
+    var isInserting by remember { mutableStateOf(false) }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             onImportGalleryUri(uri) { savedUri ->
-                if (savedUri != null) previewUri = savedUri
+                if (savedUri != null) {
+                    previewUri = savedUri
+                    pendingCustomizedBitmap = null
+                    pendingCustomizedLabel = null
+                    saveToUploadOnInsert = true
+                }
             }
         }
     }
@@ -604,6 +622,7 @@ fun InsertImagePreviewSheet(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            isDirectUploadCustomize = true
             customizerSourceUri = uri.toString()
         }
     }
@@ -614,7 +633,12 @@ fun InsertImagePreviewSheet(
         val file = pendingCameraFile
         if (success && file != null) {
             onImportCameraFile(file.absolutePath) { savedUri ->
-                if (savedUri != null) previewUri = savedUri
+                if (savedUri != null) {
+                    previewUri = savedUri
+                    pendingCustomizedBitmap = null
+                    pendingCustomizedLabel = null
+                    saveToUploadOnInsert = true
+                }
             }
         }
     }
@@ -654,67 +678,74 @@ fun InsertImagePreviewSheet(
                 color = colors.textSecondary,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        galleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insert_image_gallery_button"),
+            if (previewUri == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Gallery")
-                }
-                OutlinedButton(
-                    onClick = {
-                        val hasPerm = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.CAMERA
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasPerm) {
-                            val (file, uri) = mediaManager.createCameraCaptureFileAndUri()
-                            pendingCameraFile = file
-                            cameraLauncher.launch(uri)
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("insert_image_camera_button"),
-                ) {
-                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Camera")
-                }
-            }
-
-            MediaFolderPickerSection(
-                uploadImages = uploadImages,
-                selectedUri = previewUri,
-                onSelectUri = { previewUri = it },
-                onRequestAddUploadPhoto = if (onSaveCustomizedUploadImage != null) {
-                    {
-                        uploadCustomizeLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                    OutlinedButton(
+                        onClick = {
+                            galleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("insert_image_gallery_button"),
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Gallery")
                     }
-                } else {
-                    null
-                },
-            )
+                    OutlinedButton(
+                        onClick = {
+                            val hasPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) {
+                                val (file, uri) = mediaManager.createCameraCaptureFileAndUri()
+                                pendingCameraFile = file
+                                cameraLauncher.launch(uri)
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("insert_image_camera_button"),
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Camera")
+                    }
+                }
 
-            cameraPermissionMessage?.let { msg ->
-                Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                MediaFolderPickerSection(
+                    uploadImages = uploadImages,
+                    selectedUri = previewUri,
+                    onSelectUri = {
+                        previewUri = it
+                        pendingCustomizedBitmap = null
+                        pendingCustomizedLabel = null
+                        saveToUploadOnInsert = false
+                    },
+                    onRequestAddUploadPhoto = if (onSaveCustomizedUploadImage != null) {
+                        {
+                            uploadCustomizeLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+
+                cameraPermissionMessage?.let { msg ->
+                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
 
             if (previewUri != null) {
@@ -731,15 +762,64 @@ fun InsertImagePreviewSheet(
                             else -> Alignment.CenterHorizontally
                         },
                     ) {
-                        AsyncImage(
-                            model = LocalMediaManager.resolveCoilModel(previewUri),
-                            contentDescription = "Image preview before insertion",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth(selectedSize.widthFraction)
-                                .height(142.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        )
+                        val customBmp = pendingCustomizedBitmap
+                        if (customBmp != null) {
+                            Image(
+                                bitmap = customBmp.asImageBitmap(),
+                                contentDescription = "Image preview before insertion",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth(selectedSize.widthFraction)
+                                    .height(142.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        } else {
+                            AsyncImage(
+                                model = LocalMediaManager.resolveCoilModel(previewUri),
+                                contentDescription = "Image preview before insertion",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth(selectedSize.widthFraction)
+                                    .height(142.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    previewUri = null
+                                    pendingCustomizedBitmap = null
+                                    pendingCustomizedLabel = null
+                                    saveToUploadOnInsert = false
+                                    caption = ""
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("insert_image_clear_button"),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (onSaveCustomizedUploadImage != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        isDirectUploadCustomize = false
+                                        customizerSourceUri = previewUri
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("insert_image_customize_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Customize", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -789,9 +869,25 @@ fun InsertImagePreviewSheet(
                 }
 
                 Button(
+                    enabled = !isInserting,
                     onClick = {
-                        previewUri?.let { uri ->
-                            onConfirmInsert(uri, caption.ifBlank { null }, selectedSize, selectedAlignment)
+                        val uri = previewUri ?: return@Button
+                        isInserting = true
+                        scope.launch {
+                            val saveHandler = onSaveCustomizedUploadImage
+                            val finalUri = if (saveHandler != null && (pendingCustomizedBitmap != null || saveToUploadOnInsert)) {
+                                val bmp = pendingCustomizedBitmap ?: mediaManager.decodeBitmapFromRef(uri, maxDimensionPx = 1500)
+                                val label = pendingCustomizedLabel ?: defaultStoryDateLabel(storyTitle)
+                                if (bmp != null) {
+                                    saveHandler(bmp, label)?.localUri ?: uri
+                                } else {
+                                    uri
+                                }
+                            } else {
+                                uri
+                            }
+                            isInserting = false
+                            onConfirmInsert(finalUri, caption.ifBlank { null }, selectedSize, selectedAlignment)
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -800,7 +896,15 @@ fun InsertImagePreviewSheet(
                         .height(50.dp)
                         .testTag("confirm_insert_image_button"),
                 ) {
-                    Text("Insert Into Story")
+                    if (isInserting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = colors.primaryForeground,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text("Insert Into Story")
+                    }
                 }
             }
         }
@@ -809,16 +913,33 @@ fun InsertImagePreviewSheet(
     customizerSourceUri?.let { src ->
         val saveHandler = onSaveCustomizedUploadImage
         if (saveHandler != null) {
+            val directUpload = isDirectUploadCustomize
             ImageCustomizerDialog(
                 sourceUriOrRef = src,
+                initialLabel = if (directUpload) {
+                    defaultUploadDateTimeLabel()
+                } else {
+                    pendingCustomizedLabel ?: defaultStoryDateLabel(storyTitle)
+                },
+                confirmButtonText = if (directUpload) "Save to Upload Folder" else "Apply",
                 mediaManager = mediaManager,
                 onDismiss = { customizerSourceUri = null },
                 onConfirmSave = { bmp, label ->
-                    scope.launch {
-                        val saved = saveHandler(bmp, label)
-                        if (saved != null) {
-                            previewUri = saved.localUri
+                    if (directUpload) {
+                        scope.launch {
+                            val saved = saveHandler(bmp, label)
+                            if (saved != null) {
+                                previewUri = saved.localUri
+                                pendingCustomizedBitmap = null
+                                pendingCustomizedLabel = null
+                                saveToUploadOnInsert = false
+                            }
+                            customizerSourceUri = null
                         }
+                    } else {
+                        pendingCustomizedBitmap = bmp
+                        pendingCustomizedLabel = label
+                        saveToUploadOnInsert = true
                         customizerSourceUri = null
                     }
                 },

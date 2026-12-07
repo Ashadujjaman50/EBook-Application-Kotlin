@@ -1,5 +1,6 @@
 package com.ashadujjaman.akhor.ui.components
 
+import android.text.Html
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,16 +65,18 @@ fun RichBlockReadOnlyView(
     onImageTap: (String, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val textAlign = when (block.alignment) {
+    val cleanBlock = remember(block) { block.withDecodedHtmlEntities() }
+
+    val textAlign = when (cleanBlock.alignment) {
         BlockAlignment.LEFT -> TextAlign.Start
         BlockAlignment.CENTER -> TextAlign.Center
         BlockAlignment.RIGHT -> TextAlign.End
         BlockAlignment.JUSTIFY -> TextAlign.Justify
     }
 
-    val hasBengali = block.text.containsBengaliScript()
+    val hasBengali = cleanBlock.text.containsBengaliScript()
     val fontFamily = resolveEditorialFontFamily(
-        fontKey = block.fontFamilyKey ?: defaultFontKey,
+        fontKey = cleanBlock.fontFamilyKey ?: defaultFontKey,
         containsBengali = hasBengali,
     )
     val resolvedLineHeightSp = maxOf(
@@ -80,7 +84,7 @@ fun RichBlockReadOnlyView(
         baseFontSizeSp + 2f,
     )
 
-    when (block.type) {
+    when (cleanBlock.type) {
         BlockType.DIVIDER -> {
             Row(
                 modifier = modifier
@@ -100,7 +104,7 @@ fun RichBlockReadOnlyView(
         }
 
         BlockType.IMAGE -> {
-            val alignment = when (block.imageAlignment) {
+            val alignment = when (cleanBlock.imageAlignment) {
                 BlockAlignment.LEFT -> Alignment.Start
                 BlockAlignment.RIGHT -> Alignment.End
                 else -> Alignment.CenterHorizontally
@@ -111,28 +115,28 @@ fun RichBlockReadOnlyView(
                     .padding(vertical = 12.dp),
                 horizontalAlignment = alignment,
             ) {
-                val model = LocalMediaManager.resolveCoilModel(block.imageUri)
+                val model = LocalMediaManager.resolveCoilModel(cleanBlock.imageUri)
                 AsyncImage(
                     model = model,
-                    contentDescription = block.imageCaption ?: "Story illustration",
+                    contentDescription = cleanBlock.imageCaption ?: "Story illustration",
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier
-                        .fillMaxWidth(block.imageSize.widthFraction)
+                        .fillMaxWidth(cleanBlock.imageSize.widthFraction)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
-                            block.imageUri?.let { uri -> onImageTap(uri, block.imageCaption) }
+                            cleanBlock.imageUri?.let { uri -> onImageTap(uri, cleanBlock.imageCaption) }
                         },
                 )
-                if (!block.imageCaption.isNullOrBlank()) {
+                if (!cleanBlock.imageCaption.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = block.imageCaption,
+                        text = cleanBlock.imageCaption,
                         color = secondaryColor,
-                        fontFamily = resolveEditorialFontFamily(defaultFontKey, block.imageCaption.containsBengaliScript()),
+                        fontFamily = resolveEditorialFontFamily(defaultFontKey, cleanBlock.imageCaption.containsBengaliScript()),
                         fontStyle = FontStyle.Italic,
                         fontSize = (baseFontSizeSp - 3f).coerceAtLeast(12f).sp,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(block.imageSize.widthFraction),
+                        modifier = Modifier.fillMaxWidth(cleanBlock.imageSize.widthFraction),
                     )
                 }
             }
@@ -152,7 +156,7 @@ fun RichBlockReadOnlyView(
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Text(
-                    text = RichContentUtils.toAnnotatedString(block.text, block.spans, textColor.copy(alpha = 0.9f)),
+                    text = RichContentUtils.toAnnotatedString(cleanBlock.text, cleanBlock.spans, textColor.copy(alpha = 0.9f)),
                     color = textColor.copy(alpha = 0.9f),
                     fontFamily = fontFamily,
                     fontStyle = FontStyle.Italic,
@@ -165,7 +169,7 @@ fun RichBlockReadOnlyView(
         }
 
         BlockType.BULLET_LIST, BlockType.ORDERED_LIST -> {
-            val prefix = if (block.type == BlockType.BULLET_LIST) "•" else "$orderedIndex."
+            val prefix = if (cleanBlock.type == BlockType.BULLET_LIST) "•" else "$orderedIndex."
             Row(
                 modifier = modifier
                     .fillMaxWidth()
@@ -179,7 +183,7 @@ fun RichBlockReadOnlyView(
                     modifier = Modifier.width(24.dp),
                 )
                 Text(
-                    text = RichContentUtils.toAnnotatedString(block.text, block.spans, textColor),
+                    text = RichContentUtils.toAnnotatedString(cleanBlock.text, cleanBlock.spans, textColor),
                     color = textColor,
                     fontFamily = fontFamily,
                     fontSize = baseFontSizeSp.sp,
@@ -191,13 +195,13 @@ fun RichBlockReadOnlyView(
         }
 
         BlockType.HEADING_1, BlockType.HEADING_2, BlockType.HEADING_3 -> {
-            val headingSize = when (block.type) {
+            val headingSize = when (cleanBlock.type) {
                 BlockType.HEADING_1 -> baseFontSizeSp + 8f
                 BlockType.HEADING_2 -> baseFontSizeSp + 4.5f
                 else -> baseFontSizeSp + 2f
             }
             Text(
-                text = RichContentUtils.toAnnotatedString(block.text, block.spans, textColor),
+                text = RichContentUtils.toAnnotatedString(cleanBlock.text, cleanBlock.spans, textColor),
                 color = textColor,
                 fontFamily = fontFamily,
                 fontWeight = FontWeight.SemiBold,
@@ -211,9 +215,9 @@ fun RichBlockReadOnlyView(
         }
 
         BlockType.PARAGRAPH -> {
-            if (block.text.isNotBlank()) {
+            if (cleanBlock.text.isNotBlank()) {
                 Text(
-                    text = RichContentUtils.toAnnotatedString(block.text, block.spans, textColor),
+                    text = RichContentUtils.toAnnotatedString(cleanBlock.text, cleanBlock.spans, textColor),
                     color = textColor,
                     fontFamily = fontFamily,
                     fontSize = baseFontSizeSp.sp,
@@ -225,6 +229,53 @@ fun RichBlockReadOnlyView(
                 )
             }
         }
+    }
+}
+
+private fun RichBlock.withDecodedHtmlEntities(): RichBlock {
+    val decodedCaption = imageCaption?.decodeEntityText()
+    if (!text.contains('&') && decodedCaption == imageCaption) return this
+
+    val cleanText = text.decodeEntityText()
+    val maxLen = cleanText.length
+    val safeSpans = if (cleanText == text) {
+        spans
+    } else {
+        spans.mapNotNull { span ->
+            val s = span.start.coerceIn(0, maxLen)
+            val e = span.end.coerceIn(s, maxLen)
+            if (e > s) span.copy(start = s, end = e) else null
+        }
+    }
+    return copy(
+        text = cleanText,
+        spans = safeSpans,
+        imageCaption = decodedCaption,
+    )
+}
+
+private fun String.decodeEntityText(): String {
+    if (!contains('&')) return this
+    val normalized = this
+        .replace("&lpar;", "(")
+        .replace("&rpar;", ")")
+        .replace("&colon;", ":")
+        .replace("&semi;", ";")
+        .replace("&comma;", ",")
+        .replace("&excl;", "!")
+        .replace("&quest;", "?")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&nbsp;", " ")
+        .replace("&#40;", "(")
+        .replace("&#41;", ")")
+        .replace("&#58;", ":")
+    return if (normalized.contains('&')) {
+        Html.fromHtml(normalized.replace("\n", "<br>"), Html.FROM_HTML_MODE_LEGACY)
+            .toString()
+            .replace('\u00A0', ' ')
+    } else {
+        normalized
     }
 }
 

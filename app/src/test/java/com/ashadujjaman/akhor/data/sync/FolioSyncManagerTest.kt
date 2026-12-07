@@ -541,6 +541,23 @@ class FolioSyncManagerTest {
             )
         }
 
+        override suspend fun verifyWebQrLogin(
+            body: com.ashadujjaman.akhor.data.remote.QrVerifyRequestDto,
+        ): com.ashadujjaman.akhor.data.remote.QrVerifyResponseDto {
+            return com.ashadujjaman.akhor.data.remote.QrVerifyResponseDto(ok = true, status = "APPROVED")
+        }
+
+        override suspend fun getDevices(): com.ashadujjaman.akhor.data.remote.DeviceListResponseDto {
+            return com.ashadujjaman.akhor.data.remote.DeviceListResponseDto()
+        }
+
+        override suspend fun removeDevice(
+            deviceId: String,
+            pin: String?,
+        ): com.ashadujjaman.akhor.data.remote.RemoveDeviceResponseDto {
+            return com.ashadujjaman.akhor.data.remote.RemoveDeviceResponseDto(ok = true, removedDeviceId = deviceId)
+        }
+
         override suspend fun pushSync(body: SyncPushRequest): SyncPushResponse {
             pushRequests.add(body)
             nextPushResponse?.let { return it }

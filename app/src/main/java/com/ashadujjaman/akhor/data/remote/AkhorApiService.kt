@@ -16,6 +16,18 @@ interface AkhorApiService {
     @POST("api/auth/session")
     suspend fun initSession(@Body body: SessionInitRequest): SessionInitResponse
 
+    @POST("api/auth/qr/verify")
+    suspend fun verifyWebQrLogin(@Body body: QrVerifyRequestDto): QrVerifyResponseDto
+
+    @GET("api/auth/devices")
+    suspend fun getDevices(): DeviceListResponseDto
+
+    @DELETE("api/auth/devices/{deviceId}")
+    suspend fun removeDevice(
+        @Path("deviceId") deviceId: String,
+        @Query("pin") pin: String? = null,
+    ): RemoveDeviceResponseDto
+
     @POST("api/sync/push")
     suspend fun pushSync(@Body body: SyncPushRequest): SyncPushResponse
 

@@ -288,7 +288,14 @@ class LocalMediaManager(private val context: Context) {
          */
         fun resolveCoilModel(uriOrRef: String?): Any? {
             if (uriOrRef.isNullOrBlank()) return null
-            return when (uriOrRef) {
+            val normalized = when {
+                uriOrRef.startsWith("/assets/plates/") ->
+                    "drawable://" + uriOrRef.substringAfterLast("/").substringBeforeLast(".")
+                uriOrRef.startsWith("res://drawable/") ->
+                    "drawable://" + uriOrRef.removePrefix("res://drawable/")
+                else -> uriOrRef
+            }
+            return when (normalized) {
                 DRAWABLE_RAINY_WINDOW -> R.drawable.img_rainy_window
                 DRAWABLE_EVENING_TEA -> R.drawable.img_evening_tea
                 DRAWABLE_AUTUMN_LIBRARY -> R.drawable.img_autumn_library

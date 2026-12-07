@@ -45,8 +45,10 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
@@ -89,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import com.ashadujjaman.akhor.BuildConfig
 import com.ashadujjaman.akhor.R
 import com.ashadujjaman.akhor.data.local.LocalMediaManager
+import com.ashadujjaman.akhor.data.remote.DeviceSessionDto
 import com.ashadujjaman.akhor.data.sync.CloudSyncStatus
 import com.ashadujjaman.akhor.data.sync.SyncUiState
 import com.ashadujjaman.akhor.domain.model.AppPreferences
@@ -109,7 +112,9 @@ import com.ashadujjaman.akhor.ui.components.AkhorDialog
 import com.ashadujjaman.akhor.ui.components.AkhorLogo
 import com.ashadujjaman.akhor.ui.components.AkhorUserAvatar
 import com.ashadujjaman.akhor.ui.components.ChangeLockPinDialog
+import com.ashadujjaman.akhor.ui.components.DeviceManagementDialog
 import com.ashadujjaman.akhor.ui.components.GalleryManagerSheet
+import com.ashadujjaman.akhor.ui.components.LinkWebQrScannerDialog
 import com.ashadujjaman.akhor.ui.components.LockPinSetupOrDisableDialog
 import com.ashadujjaman.akhor.ui.components.formatReadableBytes
 import com.ashadujjaman.akhor.ui.components.formatRelativeDate
@@ -139,6 +144,9 @@ fun SettingsScreen(
     onSignOut: () -> Unit = {},
     syncState: SyncUiState = SyncUiState(),
     onSyncNow: () -> Unit = {},
+    onVerifyWebQr: suspend (String, String) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onLoadDevices: suspend () -> Result<List<DeviceSessionDto>> = { Result.success(emptyList()) },
+    onRemoveDevice: suspend (String, String?) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     unsyncedBooks: List<BookWithStats> = emptyList(),
     unsyncedEntries: List<WritingEntry> = emptyList(),
     onSyncSelected: (bookIds: Set<String>, entryIds: Set<String>) -> Unit = { _, _ -> },
@@ -223,6 +231,10 @@ fun SettingsScreen(
                             onSyncNow()
                         }
                     },
+                    onVerifyWebQr = onVerifyWebQr,
+                    isLockEnabled = preferences.isLockEnabled,
+                    onLoadDevices = onLoadDevices,
+                    onRemoveDevice = onRemoveDevice,
                 )
             }
 
@@ -1144,8 +1156,14 @@ private fun SettingsAccountCard(
     onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
+    onVerifyWebQr: suspend (String, String) -> Result<Unit>,
+    isLockEnabled: Boolean,
+    onLoadDevices: suspend () -> Result<List<DeviceSessionDto>>,
+    onRemoveDevice: suspend (String, String?) -> Result<Unit>,
 ) {
     val colors = AkhorTheme.colors
+    var showQrScanner by remember { mutableStateOf(false) }
+    var showDeviceManager by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = colors.surface,
@@ -1299,6 +1317,61 @@ private fun SettingsAccountCard(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showDeviceManager = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("settings_device_management_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Devices",
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showQrScanner = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .testTag("settings_link_web_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Link Web",
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 OutlinedButton(
                     onClick = onSignOut,
                     enabled = !isAuthBusy,
@@ -1320,6 +1393,20 @@ private fun SettingsAccountCard(
                         text = "Sign out (Continue as Guest)",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary,
+                    )
+                }
+                if (showQrScanner) {
+                    LinkWebQrScannerDialog(
+                        onDismiss = { showQrScanner = false },
+                        onVerifyQr = onVerifyWebQr,
+                    )
+                }
+                if (showDeviceManager) {
+                    DeviceManagementDialog(
+                        isLockEnabled = isLockEnabled,
+                        onDismiss = { showDeviceManager = false },
+                        onLoadDevices = onLoadDevices,
+                        onRemoveDevice = onRemoveDevice,
                     )
                 }
             } else {

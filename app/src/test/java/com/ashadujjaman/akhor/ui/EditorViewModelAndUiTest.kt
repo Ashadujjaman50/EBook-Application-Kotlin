@@ -848,6 +848,8 @@ class EditorViewModelAndUiTest {
                 com.ashadujjaman.akhor.ui.screens.InsertImagePreviewSheet(
                     mediaManager = mediaManager,
                     uploadImages = listOf(uploadAsset),
+                    storyTitle = "Amar Golpo",
+                    onSaveCustomizedUploadImage = { _, _ -> null },
                     onImportGalleryUri = { _, _ -> },
                     onImportCameraFile = { _, _ -> },
                     onDismiss = {},
@@ -862,7 +864,17 @@ class EditorViewModelAndUiTest {
 
         composeRule.onNodeWithTag("folder_back_button").performClick()
         composeRule.onNodeWithTag("folder_card_upload").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("upload_asset_up_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("upload_asset_up_1").assertIsDisplayed().performClick()
+
+        // Selecting an image hides the top picker and shows Clear + Customize buttons
+        composeRule.onNodeWithTag("insert_image_gallery_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("insert_image_clear_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("insert_image_customize_button").assertIsDisplayed()
+
+        // Clicking Clear resets the preview and restores the top picker
+        composeRule.onNodeWithTag("insert_image_clear_button").performClick()
+        composeRule.onNodeWithTag("insert_image_gallery_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("insert_image_clear_button").assertDoesNotExist()
     }
 
     @Test

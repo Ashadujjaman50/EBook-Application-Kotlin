@@ -471,3 +471,36 @@ fun RemotePreferencesDto.toDomainReadingPreferences(uid: String): ReadingPrefere
         updatedAt = updatedAt,
     )
 }
+
+@JsonClass(generateAdapter = true)
+data class QrVerifyRequestDto(
+    val sessionId: String,
+    val qrToken: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class QrVerifyResponseDto(
+    val ok: Boolean = false,
+    val status: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceSessionDto(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "WEB",
+    val lastActiveAt: Long = 0L,
+    val createdAt: Long = 0L,
+    val isCurrent: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class DeviceListResponseDto(
+    val devices: List<DeviceSessionDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class RemoveDeviceResponseDto(
+    val ok: Boolean = false,
+    val removedDeviceId: String = "",
+)

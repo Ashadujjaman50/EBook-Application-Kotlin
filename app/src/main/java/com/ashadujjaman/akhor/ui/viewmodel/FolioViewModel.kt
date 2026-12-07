@@ -161,6 +161,43 @@ class FolioViewModel(
         }
     }
 
+    val pendingRemoteDeletions = container.syncManager.pendingRemoteDeletions
+
+    fun confirmPermanentRemoteDeletions() {
+        viewModelScope.launch {
+            container.syncManager.confirmPermanentRemoteDeletions()
+            showMessage("Deleted items removed from device")
+        }
+    }
+
+    fun keepRemoteDeletionsOffline() {
+        container.syncManager.keepRemoteDeletionsOffline()
+        showMessage("Kept deleted items offline on this device")
+    }
+
+    suspend fun verifyWebQrLogin(sessionId: String, qrToken: String): Result<Unit> {
+        return runCatching {
+            val res = container.apiService.verifyWebQrLogin(
+                com.ashadujjaman.akhor.data.remote.QrVerifyRequestDto(
+                    sessionId = sessionId,
+                    qrToken = qrToken,
+                )
+            )
+            if (!res.ok) error("Web linking was rejected.")
+        }
+    }
+
+    suspend fun fetchActiveDevices(): Result<List<com.ashadujjaman.akhor.data.remote.DeviceSessionDto>> {
+        return runCatching { container.apiService.getDevices().devices }
+    }
+
+    suspend fun removeRemoteDevice(deviceId: String, pin: String? = null): Result<Unit> {
+        return runCatching {
+            val res = container.apiService.removeDevice(deviceId, pin?.takeIf { it.isNotBlank() })
+            if (!res.ok) error("Could not remove device.")
+        }
+    }
+
     private fun currentSyncOwnerUid(): String {
         val user = preferences.value.authUser
         return if (user.isSignedIn && user.uid.isNotBlank() && user.uid != "local_user") user.uid else "local_user"
@@ -170,6 +207,19 @@ class FolioViewModel(
         val user = preferences.value.authUser
         if (user.isSignedIn && user.uid.isNotBlank() && user.uid != "local_user") {
             container.scheduleSyncIfSignedIn(true)
+        }
+    }
+
+    private var lastResumeSyncAt = 0L
+
+    fun syncIfSignedInOnResume() {
+        val user = preferences.value.authUser
+        if (!user.isSignedIn || user.uid.isBlank() || user.uid == "local_user") return
+        val now = System.currentTimeMillis()
+        if (now - lastResumeSyncAt < 15_000L) return
+        lastResumeSyncAt = now
+        viewModelScope.launch {
+            container.syncManager.syncNow()
         }
     }
 

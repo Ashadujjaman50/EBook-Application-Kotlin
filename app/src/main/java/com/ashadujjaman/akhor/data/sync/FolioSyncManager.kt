@@ -49,6 +49,14 @@ data class SyncUiState(
     val conflictCopiesCreated: Int = 0,
 )
 
+data class RemoteDeletionCandidate(
+    val id: String,
+    val entityType: String, // "BOOK" | "CHAPTER" | "ENTRY"
+    val title: String,
+    val bookId: String? = null,
+    val deletedAt: Long,
+)
+
 sealed class SyncOutcome {
     data object SkippedGuest : SyncOutcome()
     data class Success(
@@ -80,6 +88,9 @@ class FolioSyncManager(
 
     private val _syncingBookIds = MutableStateFlow<Set<String>>(emptySet())
     val syncingBookIds: StateFlow<Set<String>> = _syncingBookIds.asStateFlow()
+
+    private val _pendingRemoteDeletions = MutableStateFlow<List<RemoteDeletionCandidate>>(emptyList())
+    val pendingRemoteDeletions: StateFlow<List<RemoteDeletionCandidate>> = _pendingRemoteDeletions.asStateFlow()
 
     suspend fun refreshStatusFromPreferences() {
         val prefs = settingsRepository.preferencesFlow.first()
@@ -502,11 +513,17 @@ class FolioSyncManager(
                         },
                         chapters = pendingChapters.map {
                             val dto = it.toRemoteDto()
-                            dto.copy(contentJson = rewriteBlocksToRemoteUri(dto.contentJson, localToRemoteUri))
+                            dto.copy(
+                                contentJson = rewriteBlocksToRemoteUri(dto.contentJson, localToRemoteUri),
+                                force = true,
+                            )
                         },
                         writingEntries = pendingEntries.map {
                             val dto = it.toRemoteDto()
-                            dto.copy(contentJson = rewriteBlocksToRemoteUri(dto.contentJson, localToRemoteUri))
+                            dto.copy(
+                                contentJson = rewriteBlocksToRemoteUri(dto.contentJson, localToRemoteUri),
+                                force = true,
+                            )
                         },
                         imageAssets = pendingImageMeta.map { it.toRemoteDto() },
                         bookmarks = pendingBookmarks.map { it.toRemoteDto() },
@@ -552,6 +569,7 @@ class FolioSyncManager(
                                     )
                                     conflictCopies++
                                 }
+                                chapterDao.markSynced(conflict.id, pushRes.serverTime, conflict.serverVersion)
                             }
                             "book" -> bookDao.markSynced(conflict.id, pushRes.serverTime, conflict.serverVersion)
                             "writingEntry" -> entryDao.markSynced(conflict.id, pushRes.serverTime, conflict.serverVersion)
@@ -595,6 +613,7 @@ class FolioSyncManager(
                 }
             }
 
+            val detectedDeletions = mutableListOf<RemoteDeletionCandidate>()
             database.withTransaction {
                 for (dto in pull.imageAssets) {
                     val existingLocal = cachedAssetLocalUris[dto.id]
@@ -602,17 +621,55 @@ class FolioSyncManager(
                     imageDao.upsert(dto.toSyncedEntity(uid, existingLocal, pull.serverTime))
                 }
                 for (dto in pull.books) {
+                    if (dto.isDeleted) {
+                        val existing = bookDao.getBookById(dto.id)
+                        if (existing != null && !existing.isDeleted) {
+                            detectedDeletions += RemoteDeletionCandidate(
+                                id = dto.id,
+                                entityType = "BOOK",
+                                title = existing.title.ifBlank { dto.title },
+                                bookId = dto.id,
+                                deletedAt = dto.deletedAt ?: pull.serverTime,
+                            )
+                            continue
+                        }
+                    }
                     val resolvedCover = rewriteFromRemoteUri(dto.coverImageUri, remoteToLocalUri)
                     bookDao.upsert(dto.copy(coverImageUri = resolvedCover).toSyncedEntity(uid, pull.serverTime))
                 }
                 val currentBookIds = bookDao.getBookIdsForUser(uid).toSet()
                 for (dto in pull.chapters) {
+                    if (dto.isDeleted) {
+                        val existing = chapterDao.getChapterById(dto.id)
+                        if (existing != null && !existing.isDeleted) {
+                            detectedDeletions += RemoteDeletionCandidate(
+                                id = dto.id,
+                                entityType = "CHAPTER",
+                                title = existing.title.ifBlank { dto.title },
+                                bookId = existing.bookId,
+                                deletedAt = dto.deletedAt ?: pull.serverTime,
+                            )
+                            continue
+                        }
+                    }
                     if (dto.bookId in currentBookIds) {
                         val resolvedBlocks = rewriteBlocksFromRemoteUri(dto.contentJson, remoteToLocalUri)
                         chapterDao.upsert(dto.copy(contentJson = resolvedBlocks).toSyncedEntity(pull.serverTime))
                     }
                 }
                 for (dto in pull.writingEntries) {
+                    if (dto.isDeleted) {
+                        val existing = entryDao.getEntryById(dto.id)
+                        if (existing != null && !existing.isDeleted) {
+                            detectedDeletions += RemoteDeletionCandidate(
+                                id = dto.id,
+                                entityType = "ENTRY",
+                                title = existing.title.ifBlank { dto.title },
+                                deletedAt = dto.deletedAt ?: pull.serverTime,
+                            )
+                            continue
+                        }
+                    }
                     val resolvedBlocks = rewriteBlocksFromRemoteUri(dto.contentJson, remoteToLocalUri)
                     entryDao.upsert(dto.copy(contentJson = resolvedBlocks).toSyncedEntity(uid, pull.serverTime))
                 }
@@ -623,6 +680,11 @@ class FolioSyncManager(
                         bookmarkDao.upsert(dto.toSyncedEntity(uid, pull.serverTime))
                     }
                 }
+            }
+            if (detectedDeletions.isNotEmpty()) {
+                val existingIds = _pendingRemoteDeletions.value.map { it.id }.toSet()
+                _pendingRemoteDeletions.value = _pendingRemoteDeletions.value +
+                    detectedDeletions.filterNot { it.id in existingIds }
             }
 
             // 4. Preferences Two-Way Sync (only for logged-in user)
@@ -675,6 +737,31 @@ class FolioSyncManager(
             )
             SyncOutcome.Failure(msg)
         }
+    }
+
+    suspend fun confirmPermanentRemoteDeletions() {
+        val items = _pendingRemoteDeletions.value
+        if (items.isEmpty()) return
+        val bookDao = database.bookDao()
+        val chapterDao = database.chapterDao()
+        val entryDao = database.writingEntryDao()
+        database.withTransaction {
+            for (item in items) {
+                when (item.entityType) {
+                    "BOOK" -> {
+                        bookDao.softDeleteById(item.id, item.deletedAt)
+                        chapterDao.softDeleteByBookId(item.id, item.deletedAt)
+                    }
+                    "CHAPTER" -> chapterDao.softDeleteById(item.id, item.deletedAt)
+                    "ENTRY" -> entryDao.softDeleteById(item.id, item.deletedAt)
+                }
+            }
+        }
+        _pendingRemoteDeletions.value = emptyList()
+    }
+
+    fun keepRemoteDeletionsOffline() {
+        _pendingRemoteDeletions.value = emptyList()
     }
 
     private fun resolveReadableFile(localUri: String?): File? {

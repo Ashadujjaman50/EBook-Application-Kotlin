@@ -804,6 +804,7 @@ fun WritingEditorScreen(
         InsertImagePreviewSheet(
             mediaManager = mediaManager,
             uploadImages = galleryImages,
+            storyTitle = uiState.bookTitle.ifBlank { uiState.documentTitle },
             onSaveCustomizedUploadImage = onSaveGalleryImage,
             onImportGalleryUri = { uri, cb ->
                 scope.launch { cb(editorViewModel.importImageFromGallery(uri)) }

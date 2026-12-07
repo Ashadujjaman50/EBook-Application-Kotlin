@@ -14,6 +14,7 @@ import com.ashadujjaman.akhor.domain.model.Book
 import com.ashadujjaman.akhor.domain.model.ImageSize
 import com.ashadujjaman.akhor.domain.model.RichBlock
 import com.ashadujjaman.akhor.domain.model.RichContentUtils
+import com.ashadujjaman.akhor.domain.model.RichEditorHtmlBridge
 import com.ashadujjaman.akhor.domain.model.SyncStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -286,6 +287,62 @@ class EditorViewModel(
             sectionSelection = sectionSelection,
             activeInlineStyle = inlineStyle,
             bumpExternalSync = false,
+        )
+    }
+
+    fun pasteHtmlIntoSection(
+        anchorBlockId: String,
+        normalizedHtml: String,
+    ) {
+        val state = _uiState.value
+        val runRange = RichContentUtils.findContiguousTextSectionRange(state.blocks, anchorBlockId) ?: return
+        val existingRun = state.blocks.subList(runRange.first, runRange.last + 1)
+
+        val importedBlocks = RichEditorHtmlBridge.htmlToBlocks(normalizedHtml, emptyList())
+            .filter { it.text.isNotEmpty() || it.type != BlockType.PARAGRAPH }
+        if (importedBlocks.isEmpty()) return
+
+        pushUndoSnapshotIfNeeded(force = true)
+
+        val activeIdxInRun = existingRun.indexOfFirst { it.id == state.activeBlockId }
+            .takeIf { it >= 0 } ?: existingRun.lastIndex
+        val targetBlock = existingRun[activeIdxInRun]
+        val cursorPos = state.activeSelection.end.coerceIn(0, targetBlock.text.length)
+
+        val newRunBlocks: List<RichBlock> = if (targetBlock.text.isBlank() && existingRun.size == 1) {
+            importedBlocks.mapIndexed { i, blk ->
+                if (i == 0) blk.copy(id = targetBlock.id) else blk
+            }
+        } else {
+            val (beforeBlock, afterBlock) = RichContentUtils.splitBlockAtCursor(targetBlock, cursorPos)
+            buildList {
+                addAll(existingRun.subList(0, activeIdxInRun))
+                if (beforeBlock.text.isNotEmpty()) add(beforeBlock)
+                addAll(importedBlocks)
+                if (afterBlock.text.isNotEmpty()) add(afterBlock)
+                addAll(existingRun.subList(activeIdxInRun + 1, existingRun.size))
+            }.ifEmpty { listOf(RichBlock.emptyParagraph()) }
+        }
+
+        val updatedBlocks = buildList(state.blocks.size - existingRun.size + newRunBlocks.size) {
+            addAll(state.blocks.subList(0, runRange.first))
+            addAll(newRunBlocks)
+            addAll(state.blocks.subList(runRange.last + 1, state.blocks.size))
+        }
+
+        val lastImported = importedBlocks.last()
+        val focusBlock = updatedBlocks.find { it.id == lastImported.id } ?: newRunBlocks.last()
+        val cursorSel = TextRange(focusBlock.text.length)
+        val (nextAnchor, nextSecSel) = deriveSectionCursor(updatedBlocks, focusBlock.id, cursorSel)
+
+        updateBlocksState(
+            newBlocks = updatedBlocks,
+            activeBlockId = focusBlock.id,
+            selection = cursorSel,
+            sectionAnchorBlockId = nextAnchor,
+            sectionSelection = nextSecSel,
+            requestFocus = true,
+            bumpExternalSync = true,
         )
     }
 

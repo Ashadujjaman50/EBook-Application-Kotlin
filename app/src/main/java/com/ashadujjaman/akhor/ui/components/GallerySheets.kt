@@ -105,7 +105,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
+
+fun defaultUploadDateTimeLabel(nowMillis: Long = System.currentTimeMillis()): String {
+    val formatted = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date(nowMillis))
+    return "Custom_$formatted"
+}
+
+fun defaultStoryDateLabel(storyTitle: String, nowMillis: Long = System.currentTimeMillis()): String {
+    val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))
+    val cleanTitle = storyTitle.trim().ifBlank { "Story" }
+    return "${cleanTitle}_$date"
+}
 
 enum class MediaFolder {
     DEFAULT,
@@ -697,7 +711,8 @@ private fun SelectableMediaCard(
 @Composable
 fun ImageCustomizerDialog(
     sourceUriOrRef: String,
-    initialLabel: String = "Custom Photo",
+    initialLabel: String = defaultUploadDateTimeLabel(),
+    confirmButtonText: String = "Save to Upload Folder",
     mediaManager: LocalMediaManager,
     onDismiss: () -> Unit,
     onConfirmSave: (customizedBitmap: Bitmap, label: String) -> Unit,
@@ -979,7 +994,7 @@ fun ImageCustomizerDialog(
                     } else {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save to Upload Folder")
+                        Text(confirmButtonText)
                     }
                 }
             }
@@ -1258,7 +1273,7 @@ fun GalleryManagerSheet(
         val currentAsset = editingAsset
         ImageCustomizerDialog(
             sourceUriOrRef = src,
-            initialLabel = currentAsset?.fileName?.substringBeforeLast('.') ?: "Custom Photo",
+            initialLabel = currentAsset?.fileName?.substringBeforeLast('.') ?: defaultUploadDateTimeLabel(),
             mediaManager = mediaManager,
             onDismiss = {
                 customizeSourceUri = null

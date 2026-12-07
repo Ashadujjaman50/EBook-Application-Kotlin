@@ -81,6 +81,8 @@ data class RichBlock(
     val imageCaption: String? = null,
     val imageSize: ImageSize = ImageSize.FULL,
     val imageAlignment: BlockAlignment = BlockAlignment.CENTER,
+    val wrapMode: String? = null,
+    val customWidthPx: Int? = null,
 ) {
     companion object {
         fun emptyParagraph(alignment: BlockAlignment = BlockAlignment.LEFT): RichBlock =

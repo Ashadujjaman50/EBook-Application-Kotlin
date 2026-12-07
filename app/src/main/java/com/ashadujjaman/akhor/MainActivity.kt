@@ -325,6 +325,17 @@ private fun FolioApp(container: FolioContainer) {
             pendingExportBookId = null
         }
 
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    folioViewModel.syncIfSignedInOnResume()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = navBackStackEntry?.destination?.route
         val isTopLevelRoute = currentRoute in MainTab.entries.map { it.route }
@@ -542,6 +553,9 @@ private fun FolioApp(container: FolioContainer) {
                                     onSignOut = { folioViewModel.signOut() },
                                     syncState = syncState,
                                     onSyncNow = { folioViewModel.syncNow() },
+                                    onVerifyWebQr = { sId, token -> folioViewModel.verifyWebQrLogin(sId, token) },
+                                    onLoadDevices = { folioViewModel.fetchActiveDevices() },
+                                    onRemoveDevice = { dId, pin -> folioViewModel.removeRemoteDevice(dId, pin) },
                                     unsyncedBooks = unsyncedBooks,
                                     unsyncedEntries = unsyncedEntries,
                                     onSyncSelected = { bIds, eIds -> folioViewModel.syncSelectedItems(bIds, eIds) },
@@ -886,6 +900,47 @@ private fun FolioApp(container: FolioContainer) {
                                 onVerifyPin = { pin -> folioViewModel.unlockPrivateBooks(pin) },
                                 onUnlocked = {
                                     exportBackupLauncher.launch("akhor_library_backup.json")
+                                },
+                            )
+                        }
+
+                        val pendingRemoteDeletions by folioViewModel.pendingRemoteDeletions.collectAsStateWithLifecycle()
+                        if (pendingRemoteDeletions.isNotEmpty()) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { folioViewModel.keepRemoteDeletionsOffline() },
+                                title = { androidx.compose.material3.Text("Deleted from Web / Cloud") },
+                                text = {
+                                    androidx.compose.foundation.layout.Column {
+                                        androidx.compose.material3.Text(
+                                            "The following items were deleted on Web/Cloud. Permanently delete them from this app or keep them offline?"
+                                        )
+                                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
+                                        pendingRemoteDeletions.take(8).forEach { item ->
+                                            val kind = when (item.entityType) {
+                                                "BOOK" -> "Book"
+                                                "CHAPTER" -> "Chapter"
+                                                else -> "Story"
+                                            }
+                                            androidx.compose.material3.Text("• $kind: ${item.title}")
+                                        }
+                                        if (pendingRemoteDeletions.size > 8) {
+                                            androidx.compose.material3.Text("...and ${pendingRemoteDeletions.size - 8} more")
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { folioViewModel.confirmPermanentRemoteDeletions() }
+                                    ) {
+                                        androidx.compose.material3.Text("Permanently Delete")
+                                    }
+                                },
+                                dismissButton = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { folioViewModel.keepRemoteDeletionsOffline() }
+                                    ) {
+                                        androidx.compose.material3.Text("Keep Offline")
+                                    }
                                 },
                             )
                         }
