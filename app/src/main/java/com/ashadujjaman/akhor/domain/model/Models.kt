@@ -41,6 +41,7 @@ enum class CoverTemplate(val label: String) {
     BOTANICAL_PRINT("Botanical Art"),
     MINIMAL_TYPE("Minimal Type"),
     DUOTONE_ARCH("Duotone Arch"),
+    CLASSIC_ARCH("Classic Arch"),
     CUSTOM_IMAGE("Custom Photo");
 }
 

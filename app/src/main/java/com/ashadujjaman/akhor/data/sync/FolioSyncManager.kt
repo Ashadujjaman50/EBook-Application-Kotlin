@@ -1,6 +1,9 @@
 package com.ashadujjaman.akhor.data.sync
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import androidx.room.withTransaction
 import com.ashadujjaman.akhor.data.local.FolioDatabase
 import com.ashadujjaman.akhor.data.local.LocalMediaManager
@@ -30,6 +33,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 
@@ -404,6 +408,21 @@ class FolioSyncManager(
         syncNowLocked()
     }
 
+    suspend fun pushLockSettingsToCloud(enabled: Boolean, pinHash: String?) {
+        val prefs = settingsRepository.preferencesFlow.first()
+        if (!prefs.authUser.isSignedIn || prefs.authUser.uid.isBlank() || prefs.authUser.uid == "local_user") {
+            return
+        }
+        runCatching {
+            apiService.initSession(
+                SessionInitRequest(
+                    lockModeEnabled = enabled,
+                    lockPinHash = pinHash,
+                )
+            )
+        }
+    }
+
     private suspend fun syncNowLocked(): SyncOutcome {
         val prefs = settingsRepository.preferencesFlow.first()
         val uid = prefs.authUser.uid
@@ -421,12 +440,15 @@ class FolioSyncManager(
 
         return runCatching {
             if (uid !in initializedUsers) {
-                apiService.initSession(
-                    SessionInitRequest(
-                        authorDisplayName = prefs.authorDisplayName,
-                        lockModeEnabled = prefs.isLockEnabled,
-                    )
-                )
+                // Never push default local lockModeEnabled=false on initial session handshake,
+                // otherwise reinstalling the app would disable Private Lock on Cloud & Web!
+                val sessionResp = apiService.initSession(SessionInitRequest())
+                val remoteUser = sessionResp.user
+                if (remoteUser.lockModeEnabled && !remoteUser.lockPinHash.isNullOrBlank()) {
+                    settingsRepository.applyRemoteLockState(true, remoteUser.lockPinHash)
+                } else if (!remoteUser.lockModeEnabled && prefs.isLockEnabled) {
+                    settingsRepository.applyRemoteLockState(false, null)
+                }
                 initializedUsers.add(uid)
             }
 
@@ -452,11 +474,18 @@ class FolioSyncManager(
                 } else if (asset.remoteUrl.isNullOrBlank()) {
                     val file = resolveReadableFile(asset.localUri)
                     if (file != null) {
-                        val mediaType = asset.mimeType.ifBlank { "image/jpeg" }.toMediaTypeOrNull()
+                        val originalMime = asset.mimeType.ifBlank { "image/jpeg" }
+                        val originalName = asset.fileName.ifBlank { file.name }
+                        val (uploadBytes, uploadMime, uploadName) = prepareCompressedUploadPayload(
+                            file = file,
+                            originalMime = originalMime,
+                            originalFileName = originalName,
+                        )
+                        val mediaType = uploadMime.toMediaTypeOrNull()
                         val filePart = MultipartBody.Part.createFormData(
                             name = "file",
-                            filename = asset.fileName.ifBlank { file.name },
-                            body = file.asRequestBody(mediaType),
+                            filename = uploadName,
+                            body = uploadBytes.toRequestBody(mediaType),
                         )
                         val textType = "text/plain".toMediaTypeOrNull()
                         val uploaded = apiService.uploadMedia(
@@ -464,7 +493,7 @@ class FolioSyncManager(
                             id = asset.id.toRequestBody(textType),
                             bookId = asset.bookId?.toRequestBody(textType),
                             chapterId = asset.chapterId?.toRequestBody(textType),
-                            fileName = asset.fileName.toRequestBody(textType),
+                            fileName = uploadName.toRequestBody(textType),
                             createdAt = asset.createdAt.toString().toRequestBody(textType),
                         ).asset
                         imageDao.markSynced(
@@ -801,6 +830,75 @@ class FolioSyncManager(
                 b.copy(imageUri = rewriteFromRemoteUri(b.imageUri, map))
             } else {
                 b
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_CLOUD_IMAGE_PX = 1600
+        private const val SKIP_COMPRESS_BELOW_BYTES = 80L * 1024L
+
+        @Suppress("DEPRECATION")
+        internal fun prepareCompressedUploadPayload(
+            file: File,
+            originalMime: String,
+            originalFileName: String,
+        ): Triple<ByteArray, String, String> {
+            val rawBytes = file.readBytes()
+            if (rawBytes.size <= SKIP_COMPRESS_BELOW_BYTES || !originalMime.startsWith("image/")) {
+                return Triple(rawBytes, originalMime, originalFileName)
+            }
+            return try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return Triple(rawBytes, originalMime, originalFileName)
+                }
+
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / (sample * 2) >= MAX_CLOUD_IMAGE_PX) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = false
+                    inSampleSize = sample.coerceAtLeast(1)
+                }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                    ?: return Triple(rawBytes, originalMime, originalFileName)
+
+                val scaled = if (decoded.width > MAX_CLOUD_IMAGE_PX || decoded.height > MAX_CLOUD_IMAGE_PX) {
+                    val scale = MAX_CLOUD_IMAGE_PX.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                    val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                val out = ByteArrayOutputStream()
+                val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    Bitmap.CompressFormat.WEBP
+                }
+                val ok = try {
+                    scaled.compress(format, 78, out)
+                } finally {
+                    scaled.recycle()
+                }
+
+                val compressed = out.toByteArray()
+                if (ok && compressed.isNotEmpty() && compressed.size < rawBytes.size) {
+                    val base = originalFileName.replace(Regex("\\.[A-Za-z0-9]+$"), "").ifBlank { "image" }
+                    Triple(compressed, "image/webp", "$base.webp")
+                } else {
+                    Triple(rawBytes, originalMime, originalFileName)
+                }
+            } catch (_: Exception) {
+                Triple(rawBytes, originalMime, originalFileName)
             }
         }
     }

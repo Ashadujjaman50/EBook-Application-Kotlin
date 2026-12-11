@@ -362,6 +362,8 @@ class FolioViewModel(
             return "PIN must be 4 to 8 digits."
         }
         container.settingsRepository.enableLockWithPin(clean)
+        val newHash = container.settingsRepository.getLockPinHash()
+        viewModelScope.launch { container.syncManager.pushLockSettingsToCloud(true, newHash) }
         _isPrivateUnlocked.value = true
         showMessage("Private Lock enabled")
         return null
@@ -371,6 +373,7 @@ class FolioViewModel(
         if (!preferences.value.authUser.isSignedIn) return false
         val ok = container.settingsRepository.disableLockWithPin(pin.trim())
         if (ok) {
+            viewModelScope.launch { container.syncManager.pushLockSettingsToCloud(false, null) }
             _isPrivateUnlocked.value = false
             showMessage("Private Lock disabled")
         }
@@ -383,6 +386,8 @@ class FolioViewModel(
         if (cleanNew.length !in 4..8 || !cleanNew.all { it.isDigit() }) return false
         val ok = container.settingsRepository.changeLockPin(currentPin.trim(), cleanNew)
         if (ok) {
+            val newHash = container.settingsRepository.getLockPinHash()
+            viewModelScope.launch { container.syncManager.pushLockSettingsToCloud(true, newHash) }
             showMessage("Lock PIN updated")
         }
         return ok

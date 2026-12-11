@@ -89,6 +89,8 @@ interface SettingsRepository {
     suspend fun verifyLockPin(pin: String): Boolean
     suspend fun disableLockWithPin(pin: String): Boolean
     suspend fun changeLockPin(currentPin: String, newPin: String): Boolean
+    suspend fun getLockPinHash(): String?
+    suspend fun applyRemoteLockState(enabled: Boolean, pinHash: String?)
     suspend fun isSampleSeeded(): Boolean
     suspend fun setSampleSeeded(seeded: Boolean)
     suspend fun getLastSyncServerTime(uid: String): Long

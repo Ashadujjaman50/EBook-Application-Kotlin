@@ -113,10 +113,25 @@ class LocalMediaManager(private val context: Context) {
                 ?.takeIf { it.isNotBlank() }
                 ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 ?.take(36)
+            val maxDim = 1600
+            val scaledBitmap = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat()
+                val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            } else {
+                bitmap
+            }
             val fileName = "${fileNamePrefix}${UUID.randomUUID().toString().take(8)}.jpg"
             val destFile = File(mediaDir, fileName)
-            FileOutputStream(destFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            try {
+                FileOutputStream(destFile).use { out ->
+                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                }
+            } finally {
+                if (scaledBitmap !== bitmap) {
+                    scaledBitmap.recycle()
+                }
             }
             ImportedMediaFile(
                 uriString = Uri.fromFile(destFile).toString(),

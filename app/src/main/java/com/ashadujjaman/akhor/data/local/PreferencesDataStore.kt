@@ -222,6 +222,21 @@ class DataStoreSettingsRepository(private val context: Context) : SettingsReposi
         return true
     }
 
+    override suspend fun getLockPinHash(): String? {
+        return context.folioDataStore.data.first()[Keys.LOCK_PIN_HASH]
+    }
+
+    override suspend fun applyRemoteLockState(enabled: Boolean, pinHash: String?) {
+        context.folioDataStore.edit { store ->
+            store[Keys.LOCK_ENABLED] = enabled && !pinHash.isNullOrBlank()
+            if (!pinHash.isNullOrBlank()) {
+                store[Keys.LOCK_PIN_HASH] = pinHash
+            } else if (!enabled) {
+                store.remove(Keys.LOCK_PIN_HASH)
+            }
+        }
+    }
+
     override suspend fun isSampleSeeded(): Boolean {
         return context.folioDataStore.data.first()[Keys.SAMPLE_SEEDED] ?: false
     }

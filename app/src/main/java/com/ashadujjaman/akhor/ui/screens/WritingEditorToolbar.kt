@@ -921,7 +921,7 @@ fun InsertImagePreviewSheet(
                 } else {
                     pendingCustomizedLabel ?: defaultStoryDateLabel(storyTitle)
                 },
-                confirmButtonText = if (directUpload) "Save to Upload Folder" else "Apply",
+                confirmButtonText = if (directUpload) "Save Image" else "Apply",
                 mediaManager = mediaManager,
                 onDismiss = { customizerSourceUri = null },
                 onConfirmSave = { bmp, label ->

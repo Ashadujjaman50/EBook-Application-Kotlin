@@ -32,6 +32,7 @@ data class RemoteUserDto(
     val authorDisplayName: String = "Me",
     val lockModeEnabled: Boolean = false,
     val hasLockPin: Boolean = false,
+    val lockPinHash: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )

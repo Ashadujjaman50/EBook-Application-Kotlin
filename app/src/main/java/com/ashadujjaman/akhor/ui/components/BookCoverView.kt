@@ -255,6 +255,36 @@ fun BookCoverView(
                         )
                     }
 
+                    CoverTemplate.CLASSIC_ARCH -> {
+                        val insetX = size.width * 0.10f
+                        val archW = size.width - insetX * 2f
+                        val archRadius = archW / 2f
+                        val topY = size.height * 0.11f
+                        val archPath = Path().apply {
+                            moveTo(insetX, size.height)
+                            lineTo(insetX, topY + archRadius)
+                            arcTo(
+                                rect = androidx.compose.ui.geometry.Rect(
+                                    left = insetX,
+                                    top = topY,
+                                    right = insetX + archW,
+                                    bottom = topY + archW,
+                                ),
+                                startAngleDegrees = 180f,
+                                sweepAngleDegrees = 180f,
+                                forceMoveTo = false,
+                            )
+                            lineTo(insetX + archW, size.height)
+                            close()
+                        }
+                        drawPath(archPath, color = Color.Black.copy(alpha = 0.15f))
+                        drawPath(
+                            archPath,
+                            color = titleColor.copy(alpha = 0.30f),
+                            style = Stroke(width = 1.6f),
+                        )
+                    }
+
                     else -> {
                         drawCircle(
                             color = Color.White.copy(alpha = 0.11f),
